@@ -100,7 +100,7 @@ fn info_emits_cli_info_v1_declaring_no_auth() {
     assert_eq!(v["schema"], "cli-info/v1");
     assert_eq!(v["name"], "chse");
     assert_eq!(v["spec"], "piekstra-cli/1");
-    assert_eq!(v["repo"], "https://github.com/piekstra/chase-cli");
+    assert_eq!(v["repo"], "https://github.com/money-toolbelt/chase-cli");
     // v0 is offline-only: no credential exists to require.
     assert_eq!(v["auth"]["required"], false);
     assert_eq!(v["auth"]["method"], "none");

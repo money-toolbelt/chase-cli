@@ -3,7 +3,7 @@
 ## Setup
 
 ```sh
-git clone https://github.com/piekstra/chase-cli
+git clone https://github.com/money-toolbelt/chase-cli
 cd chase-cli
 make deps
 make verify

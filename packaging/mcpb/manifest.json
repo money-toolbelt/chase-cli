@@ -11,11 +11,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "https://github.com/piekstra/chase-cli"
+    "url": "https://github.com/money-toolbelt/chase-cli"
   },
-  "homepage": "https://github.com/piekstra/chase-cli",
-  "documentation": "https://github.com/piekstra/chase-cli#use-with-claude",
-  "support": "https://github.com/piekstra/chase-cli/issues",
+  "homepage": "https://github.com/money-toolbelt/chase-cli",
+  "documentation": "https://github.com/money-toolbelt/chase-cli#use-with-claude",
+  "support": "https://github.com/money-toolbelt/chase-cli/issues",
   "license": "AGPL-3.0-only",
   "keywords": [
     "chase",

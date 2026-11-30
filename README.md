@@ -136,7 +136,7 @@ $ claude mcp add chase -- chse mcp
 ```
 
 **Claude Desktop.** Download `chse-<version>.mcpb` from the
-[latest release](https://github.com/piekstra/chase-cli/releases/latest) and open it. It
+[latest release](https://github.com/money-toolbelt/chase-cli/releases/latest) and open it. It
 asks for the folder, and no account or password. The bundled `chse` touches no keychain.
 
 Any other MCP client that launches a local server can run `chse mcp`. `$CHSE_INBOX` wins
