@@ -29,7 +29,7 @@ use config::ConfigCmd;
 use mcp::{ChaseTools, ConfiguredInbox};
 
 const BIN: &str = "chse";
-const REPO: &str = "piekstra/chase-cli";
+const REPO: &str = "money-toolbelt/chase-cli";
 
 /// Chase card and bank activity, from Chase's own CSV exports.
 #[derive(Parser, Debug)]
