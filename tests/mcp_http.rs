@@ -5,6 +5,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::path::PathBuf;
 use std::process::{Child, ChildStderr, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -14,13 +15,24 @@ use serde_json::{json, Value};
 const TOKEN: &str = "5f0c1e2d3b4a69788796a5b4c3d2e1f00f1e2d3c4b5a69788796a5b4c3d2e1f0";
 const TOOLS: [&str; 2] = ["chase_transactions", "chase_exports"];
 
-fn chse() -> Command {
+/// `chse` in a scratch home, without a profile.
+fn bare() -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_chse"));
     c.env_remove("CHSE_MCP_TOKEN")
         .env_remove("CHSE_INBOX")
         .env("XDG_CONFIG_HOME", env!("CARGO_TARGET_TMPDIR"))
         .env("HOME", env!("CARGO_TARGET_TMPDIR"))
         .env("USERPROFILE", env!("CARGO_TARGET_TMPDIR"));
+    c
+}
+
+/// `chse --profile home`, over a config this test wrote with that one profile
+/// and no inbox: a server needs a profile to start.
+fn chse() -> Command {
+    let config = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("mcp-http-config.json");
+    std::fs::write(&config, json!({ "profiles": { "home": {} } }).to_string()).unwrap();
+    let mut c = bare();
+    c.arg("--config").arg(config).args(["--profile", "home"]);
     c
 }
 
@@ -208,4 +220,24 @@ fn it_will_not_start_without_a_port_or_a_usable_token() {
         .unwrap();
     assert_eq!(out.status.code(), Some(3));
     assert!(String::from_utf8_lossy(&out.stderr).contains("CHSE_MCP_TOKEN"));
+}
+
+/// A server reads an account's inbox: without --profile it does not start, and
+/// says so before it looks at the token.
+#[test]
+fn it_will_not_start_without_a_profile() {
+    let out = bare()
+        .args([
+            "--json",
+            "mcp",
+            "--http",
+            "--port",
+            &free_port().to_string(),
+        ])
+        .env("CHSE_MCP_TOKEN", TOKEN)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["error"]["reason"], "profile_required", "{v}");
 }

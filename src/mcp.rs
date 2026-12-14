@@ -9,12 +9,14 @@
 //!
 //! `import csv <FILE>` reads whatever path it is given, which is fine for a person
 //! and is not fine for a model: a path argument would let anything a model was told
-//! read any CSV on the computer. So no tool takes a path. They read the `inbox` the
-//! user configured, or `$CHSE_INBOX`, on each call. A `file` argument is compared
-//! with the names found there and never opened. No result carries the inbox's own
-//! path, and a run of 8 or more digits in text from a file is masked, since a
-//! checking export's descriptions can carry account numbers, except an 8-digit run in a
-//! file name that reads as a date, which is left as a date stamp.
+//! read any CSV on the computer. So no tool takes a path. They read the `inbox` of the
+//! profile the server was started with (`chse mcp --profile <NAME>`, pinned by its
+//! storage name, so a rename is followed and a removal refused), from the config, on
+//! each call. A `file` argument is compared with the names found there and never
+//! opened. No result carries the inbox's own path, and a run of 8 or more digits in
+//! text from a file is masked, since a checking export's descriptions can carry
+//! account numbers, except an 8-digit run in a file name that reads as a date, which
+//! is left as a date stamp.
 //!
 //! Listing the tools reads no file and no credential. The only secret this binary
 //! can touch is the bearer token of `mcp --http`, held by `pk-cli-mcp`. So nothing
@@ -23,6 +25,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
+use pk_cli_config::profile::Pinned;
 use pk_cli_config::ConfigStore;
 use pk_cli_core::{dates, CliError, Money, RangeArgs};
 use pk_cli_mcp::{
@@ -42,19 +45,15 @@ pub const TRANSACTIONS_TOOL: &str = "chase_transactions";
 pub const EXPORTS_TOOL: &str = "chase_exports";
 
 /// `chse config set inbox`, as the one setup these tools have. The server's standard
-/// instructions take it as what to ask of the user when access is missing.
-const SET_INBOX: &str = "chse config set inbox <folder>";
+/// instructions take it as what to ask of the user when access is missing; an error
+/// puts the profile's name in place of `<NAME>`.
+const SET_INBOX: &str = "chse config set inbox <folder> --profile <NAME>";
 
-/// The fix for a folder that came from the config.
-const POINT_AT_A_FOLDER: &str = "Ask the user to download their activity from chase.com as CSV \
-                                 into a folder and run `chse config set inbox <folder>` in a \
-                                 terminal with the folder's full path, then call the tool again";
-
-/// The fix for a folder that came from `$CHSE_INBOX`, which the Claude Desktop extension
-/// sets. `config set` changes nothing while that variable is set.
-const CHANGE_THE_SETTING: &str = "Ask the user to choose the folder again, by its full path, in \
-                                  this server's settings in their client (for Claude Desktop, \
-                                  the extension's settings), then call the tool again";
+/// The fix for a folder that came from the config, with `<NAME>` for the profile.
+pub const POINT_AT_A_FOLDER: &str = "Ask the user to download their activity from chase.com as \
+                                     CSV into a folder and run `chse config set inbox <folder> \
+                                     --profile <NAME>` in a terminal with the folder's full \
+                                     path, then call the tool again";
 
 /// The fix when the inbox is there and holds no export.
 const DOWNLOAD_ONE: &str = "Ask the user to download their activity from chase.com as CSV into \
@@ -66,30 +65,43 @@ const LONG_DIGIT_RUN: usize = 8;
 /// A folder to read, and how a person changes it if it is no use.
 pub struct Located {
     pub dir: PathBuf,
-    pub fix: &'static str,
+    pub fix: String,
 }
 
 /// Where the tools read exports from. Asked once per call.
 pub trait Inbox {
     fn dir(&self) -> Result<Located, ToolError>;
+
+    /// The name the server's profile has now, for the commands an error names.
+    fn profile(&self) -> Option<String> {
+        None
+    }
 }
 
-/// The inbox a person chose: `$CHSE_INBOX`, which the Claude Desktop extension sets
-/// from the folder picked in its settings, or else the config's `inbox`.
-pub struct ConfiguredInbox {
-    config_path: Option<PathBuf>,
+/// The inbox of the profile `chse mcp --profile <NAME>` was started with, read from
+/// the config on each call.
+pub struct ProfileInbox {
+    config: ConfigStore,
+    pinned: Pinned,
 }
 
-impl ConfiguredInbox {
-    pub fn new(config_path: Option<PathBuf>) -> Self {
-        Self { config_path }
+impl ProfileInbox {
+    pub fn new(config: ConfigStore, pinned: Pinned) -> Self {
+        Self { config, pinned }
+    }
+
+    fn load(&self) -> Result<Config, ToolError> {
+        self.config.load().map_err(|_| {
+            ToolError::other("the chse config file cannot be read")
+                .with_fix("Ask the user to run `chse config show` in a terminal and repair it")
+        })
     }
 }
 
 /// A relative path would mean whatever folder the client started the server in, so
 /// the same setting would read different files from project to project. A quoted
 /// `~/Drive/inbox` lands here too, since nothing expands it. The value is not repeated.
-fn absolute(dir: PathBuf, fix: &'static str) -> Result<Located, ToolError> {
+fn absolute(dir: PathBuf, fix: String) -> Result<Located, ToolError> {
     if dir.is_absolute() {
         Ok(Located { dir, fix })
     } else {
@@ -97,24 +109,29 @@ fn absolute(dir: PathBuf, fix: &'static str) -> Result<Located, ToolError> {
     }
 }
 
-impl Inbox for ConfiguredInbox {
+impl Inbox for ProfileInbox {
     fn dir(&self) -> Result<Located, ToolError> {
-        if let Some(dir) = std::env::var_os("CHSE_INBOX").filter(|d| !d.is_empty()) {
-            return absolute(PathBuf::from(dir), CHANGE_THE_SETTING);
-        }
-        let store = ConfigStore::new(BIN).with_override(self.config_path.clone());
-        let cfg: Config = store.load().map_err(|_| {
-            ToolError::other("the chse config file cannot be read")
-                .with_fix("Ask the user to run `chse config show` in a terminal and repair it")
-        })?;
+        let cfg = self.load()?;
+        // Without a profile, or one not configured or removed since: the error
+        // says to start the server with one (cli-common's fix for these reasons).
+        let profile = self.pinned.now(&cfg.profiles, BIN)?;
+        let fix = POINT_AT_A_FOLDER.replace("<NAME>", profile.name().as_str());
         let dir = cfg
-            .inbox
-            .filter(|d| !d.trim().is_empty())
+            .inbox(&profile)
+            .map_err(ToolError::from)?
             .map(PathBuf::from)
             .ok_or_else(|| {
-                ToolError::not_found("no inbox folder is configured").with_fix(POINT_AT_A_FOLDER)
+                ToolError::not_found(format!(
+                    "profile `{}` has no inbox folder configured",
+                    profile.name()
+                ))
+                .with_fix(fix.clone())
             })?;
-        absolute(dir, POINT_AT_A_FOLDER)
+        absolute(dir, fix)
+    }
+
+    fn profile(&self) -> Option<String> {
+        self.pinned.name(&self.load().ok()?.profiles)
     }
 }
 
@@ -205,7 +222,7 @@ struct Reading {
 /// just not Chase's. Masking can give two files one name, and `file` has to select one,
 /// so a later one gets a suffix in the sorted order `find_csvs` keeps.
 fn read_inbox(inbox: &Located, recursive: bool) -> Result<Reading, ToolError> {
-    let fix = inbox.fix;
+    let fix = inbox.fix.as_str();
     let dir = inbox.dir.as_path();
     let candidates = scan::find_csvs(dir, recursive).map_err(|e| match e {
         CliError::NotFound(_) => {
@@ -451,6 +468,7 @@ impl<I: Inbox> Toolset for ChaseTools<I> {
     fn server(&self) -> Server {
         Server::new("chse", env!("CARGO_PKG_VERSION"), "Chase", "chase")
             .sign_in_command(SET_INBOX)
+            .with_profiles()
             .instructions(
                 "There is no connection to Chase here: these read-only tools read CSV files the \
                  user downloaded from chase.com, so they know nothing later than data_through \
@@ -458,6 +476,10 @@ impl<I: Inbox> Toolset for ChaseTools<I> {
                  positive and payments and refunds negative, the opposite of Chase's own sign. \
                  Each page reads the files again.",
             )
+    }
+
+    fn profile(&self) -> Option<String> {
+        self.inbox.profile()
     }
 
     fn tools(&self) -> Vec<ToolDef> {

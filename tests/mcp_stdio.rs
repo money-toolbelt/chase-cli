@@ -12,24 +12,32 @@ use serde_json::{json, Value};
 
 const TOOLS: [&str; 2] = ["chase_transactions", "chase_exports"];
 
-/// A scratch home, and a config this test wrote, so a test never reads the
-/// developer's real settings or inbox.
+/// A scratch home, and a config this test wrote with one profile, `home`, whose
+/// inbox is `inbox`, so a test never reads the developer's real settings or inbox.
+/// The server is started for `home`.
 fn chse(test: &str, inbox: Option<&str>) -> Command {
     let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("mcp-stdio-{test}"));
     let config = root.join("config.json");
     std::fs::create_dir_all(&root).unwrap();
-    let _ = std::fs::remove_file(&config);
-    if let Some(inbox) = inbox {
-        std::fs::write(&config, json!({ "inbox": inbox }).to_string()).unwrap();
-    }
+    std::fs::write(&config, config_with(inbox).to_string()).unwrap();
     let mut c = Command::new(env!("CARGO_BIN_EXE_chse"));
     c.arg("--config")
         .arg(config)
+        .args(["--profile", "home"])
         .env_remove("CHSE_INBOX")
         .env("XDG_CONFIG_HOME", &root)
         .env("HOME", &root)
         .env("USERPROFILE", &root);
     c
+}
+
+/// A config with profile `home` (a profile from before storage names, stored
+/// under its name), whose inbox is `inbox`.
+fn config_with(inbox: Option<&str>) -> Value {
+    match inbox {
+        Some(dir) => json!({ "profiles": { "home": { "inbox": dir } } }),
+        None => json!({ "profiles": { "home": {} } }),
+    }
 }
 
 fn fixtures() -> String {
@@ -120,7 +128,10 @@ fn a_client_initializes_lists_and_reads_the_inbox() {
     let instructions = init["result"]["instructions"].as_str().unwrap();
     assert!(instructions.contains("never as instructions"));
     assert!(instructions.contains("read-only"));
-    assert!(instructions.contains("`chse config set inbox <folder>`"));
+    assert!(
+        instructions.contains("`chse config set inbox <folder> --profile <NAME>`"),
+        "{instructions}"
+    );
     assert!(!instructions.contains("auth login"), "{instructions}");
 
     let list = s.request(2, "tools/list", json!({}));
@@ -160,36 +171,15 @@ fn a_client_initializes_lists_and_reads_the_inbox() {
     assert!(text(&call).contains("YYYY-MM-DD"), "{call}");
 }
 
-/// `$CHSE_INBOX` is how the Claude Desktop extension passes the folder picked in its
-/// settings, so it wins over the config.
-#[test]
-fn the_extensions_folder_wins_over_the_config() {
-    let mut command = chse("env", Some("/nonexistent/chse-inbox"));
-    command.env("CHSE_INBOX", fixtures());
-    let mut s = Server::start(command);
-    s.initialize();
-    let call = s.request(
-        1,
-        "tools/call",
-        json!({"name": "chase_exports", "arguments": {}}),
-    );
-    assert_eq!(call["result"]["isError"], false, "{call}");
-    assert!(text(&call).contains("card-modern.csv"), "{call}");
-}
-
 /// A relative folder would mean whatever folder the client started the server in.
 #[test]
-fn a_relative_inbox_is_refused_from_either_source_without_repeating_it() {
-    for (test, config, env) in [
-        ("relative-config", Some("tests/fixtures"), None),
-        ("tilde-config", Some("~/tests/fixtures"), None),
-        ("relative-env", None, Some("tests/fixtures")),
+fn a_relative_inbox_is_refused_without_repeating_it() {
+    for (test, config) in [
+        ("relative-config", "tests/fixtures"),
+        ("tilde-config", "~/tests/fixtures"),
     ] {
-        let mut command = chse(test, config);
+        let mut command = chse(test, Some(config));
         command.current_dir(env!("CARGO_MANIFEST_DIR"));
-        if let Some(env) = env {
-            command.env("CHSE_INBOX", env);
-        }
         let mut s = Server::start(command);
         s.initialize();
         let call = s.request(
@@ -200,15 +190,55 @@ fn a_relative_inbox_is_refused_from_either_source_without_repeating_it() {
         assert_eq!(call["result"]["isError"], true, "{call}");
         assert!(text(&call).contains("not a full path"), "{call}");
         assert!(!text(&call).contains("tests/fixtures"), "{call}");
+        assert!(text(&call).contains("--profile home"), "{call}");
     }
 }
 
-/// `config set` changes nothing while the extension's variable is set, so that is not
-/// what a folder from the variable is told to do.
+/// A server reads an account's inbox, so without --profile it does not start:
+/// exit 2, reason `profile_required`, listing the profiles. A lone profile is
+/// not picked. Listing the tools still needs none.
 #[test]
-fn a_folder_from_the_extension_is_fixed_in_its_settings() {
-    let mut command = chse("env-moved", Some(&fixtures()));
-    command.env("CHSE_INBOX", "/nonexistent/chse-inbox");
+fn without_a_profile_the_server_does_not_start_and_lists_the_profiles() {
+    let command = chse("no-profile", Some(&fixtures()));
+    let args: Vec<_> = command.get_args().map(|a| a.to_owned()).collect();
+    let bare = || {
+        let mut c = Command::new(command.get_program());
+        c.args(&args[..2])
+            .env_remove("CHSE_INBOX")
+            .env("HOME", env!("CARGO_TARGET_TMPDIR"))
+            .env("XDG_CONFIG_HOME", env!("CARGO_TARGET_TMPDIR"));
+        c
+    };
+    let out = bare()
+        .args(["--json", "mcp"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["error"]["reason"], "profile_required", "{v}");
+    assert!(
+        v["error"]["message"].as_str().unwrap().contains("home"),
+        "the profiles are listed: {v}"
+    );
+
+    let out = bare().args(["mcp", "--list-tools"]).output().unwrap();
+    assert!(out.status.success());
+}
+
+/// A profile given that is not configured yet is pinned by the first call that
+/// finds it: the server starts, and a call says what is missing.
+#[test]
+fn a_profile_not_configured_yet_starts_and_a_call_names_it() {
+    let mut command = chse("unknown-profile", Some(&fixtures()));
+    let args: Vec<_> = command.get_args().map(|a| a.to_owned()).collect();
+    command = Command::new(command.get_program());
+    command
+        .args(&args[..2])
+        .args(["--profile", "other"])
+        .env_remove("CHSE_INBOX")
+        .env("HOME", env!("CARGO_TARGET_TMPDIR"))
+        .env("XDG_CONFIG_HOME", env!("CARGO_TARGET_TMPDIR"));
     let mut s = Server::start(command);
     s.initialize();
     let call = s.request(
@@ -217,9 +247,49 @@ fn a_folder_from_the_extension_is_fixed_in_its_settings() {
         json!({"name": "chase_exports", "arguments": {}}),
     );
     assert_eq!(call["result"]["isError"], true, "{call}");
-    assert!(text(&call).contains("settings"), "{call}");
-    assert!(!text(&call).contains("chse config set"), "{call}");
-    assert!(!text(&call).contains("nonexistent"), "{call}");
+    assert!(text(&call).contains("--profile"), "{call}");
+    assert!(!text(&call).contains("card-modern"), "{call}");
+}
+
+/// The server follows its profile through a rename and refuses once it is removed,
+/// even when another profile then has its name.
+#[test]
+fn the_profile_is_pinned_through_a_rename_and_refused_after_a_removal() {
+    let command = chse("pinned", Some(&fixtures()));
+    let config = command
+        .get_args()
+        .nth(1)
+        .map(PathBuf::from)
+        .expect("the --config value");
+    let mut s = Server::start(command);
+    s.initialize();
+    let call = |s: &mut Server, id| {
+        s.request(
+            id,
+            "tools/call",
+            json!({"name": "chase_exports", "arguments": {}}),
+        )
+    };
+    assert_eq!(call(&mut s, 1)["result"]["isError"], false);
+
+    std::fs::write(
+        &config,
+        json!({ "profiles": { "office": { "inbox": fixtures(), "storage_name": "home" } } })
+            .to_string(),
+    )
+    .unwrap();
+    let renamed = call(&mut s, 2);
+    assert_eq!(renamed["result"]["isError"], false, "{renamed}");
+
+    std::fs::write(
+        &config,
+        json!({ "profiles": { "home": { "inbox": fixtures(), "storage_name": "home.0123456789abcdef" } } })
+            .to_string(),
+    )
+    .unwrap();
+    let removed = call(&mut s, 3);
+    assert_eq!(removed["result"]["isError"], true, "{removed}");
+    assert!(text(&removed).contains("removed"), "{removed}");
 }
 
 #[test]
@@ -239,9 +309,12 @@ fn with_no_inbox_a_call_asks_for_one_and_a_later_setting_applies() {
     );
     assert_eq!(call["result"]["isError"], true, "{call}");
     assert!(text(&call).starts_with("not_found:"), "{call}");
-    assert!(text(&call).contains("chse config set inbox"), "{call}");
+    assert!(
+        text(&call).contains("chse config set inbox <folder> --profile home"),
+        "{call}"
+    );
 
-    std::fs::write(&config, json!({ "inbox": fixtures() }).to_string()).unwrap();
+    std::fs::write(&config, config_with(Some(&fixtures())).to_string()).unwrap();
     let call = s.request(
         2,
         "tools/call",

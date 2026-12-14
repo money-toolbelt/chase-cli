@@ -24,11 +24,13 @@ jobs:
     # extra. Add one back the day it grows a credential.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: linux deps
         # dbus dev headers for the secret-service keyring backend, pulled in
         # transitively by pk-cli-auth and pk-cli-mcp. No test here uses a keychain.
@@ -39,26 +41,26 @@ jobs:
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: test
         run: cargo test --all --locked
+      # The Makefile's smoke, so a green `make verify` predicts a green run: a
+      # scratch home, the exit-2 checks without --profile, CHSE_INBOX refused.
       - name: "smoke (offline: no network, no credential, synthetic fixtures)"
         run: |
           cargo build --release --locked
-          ./target/release/chse --version
-          ./target/release/chse --help > /dev/null
-          ./target/release/chse info > /dev/null
-          ./target/release/chse auth status > /dev/null
-          ./target/release/chse mcp --list-tools > /dev/null
-          ./target/release/chse --json -q import csv tests/fixtures/card-modern.csv > /dev/null
-          ./target/release/chse --json -q import scan tests/fixtures > /dev/null
+          make smoke
 
   audit:
     name: cargo audit
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: taiki-e/install-action@cargo-audit
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
+        with:
+          tool: cargo-audit
       - run: cargo audit
       - name: cargo-deny
-        uses: EmbarkStudios/cargo-deny-action@v2
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
         with:
           command: check

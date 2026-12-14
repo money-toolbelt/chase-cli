@@ -8,7 +8,7 @@ A `piekstra-cli/1` family CLI (binary `chse`) that parses Chase's own CSV
 activity exports into family transaction DTOs. It is a thin layer over the
 shared `pk-cli-*` crates from
 [`cli-common`](https://github.com/piekstra/cli-common), pinned to tag
-**v0.27.0**. Read that repo's `DESIGN.md`, `conformance.md`, and `PROFILES.md`
+**v0.57.0**. Read that repo's `DESIGN.md`, `conformance.md`, and `PROFILES.md`
 before changing the surface — do not reconstruct the spec from memory.
 
 ## The two rules that matter most here
@@ -40,7 +40,8 @@ do not paste from a real export, not even "just to check".
 | `src/scan.rs` | directory walk + cheap one-line classification |
 | `src/dto.rs` | output shapes and their table views |
 | `src/commands/import.rs` | the `import` command group |
-| `src/config.rs` | non-secret settings (`inbox`) |
+| `src/config.rs` | the profiles and each one's `inbox`; the top-level `inbox` from 0.2 is the adopter's |
+| `src/profiles.rs` | `chse profiles`: cli-common's command over `ProfileHost` (`adopt` is `adopt_legacy` with no hook) |
 
 ## Invariants
 
@@ -59,6 +60,31 @@ do not paste from a real export, not even "just to check".
 - Field/column order is insertion order and is part of the contract;
   `Transaction`'s first four fields deliberately mirror
   `pk_cli_utility::Transaction`.
+
+## Profiles
+
+A folder of one account's exports is that account's data, so chse is profile-based (cli-common
+DESIGN.md §2.5) without holding a credential. `--profile <NAME>` (`ProfileFlag<profiles::Help>`,
+no env) is required by every command that reads an inbox: `import scan` without a DIR,
+`config set|unset`, and `mcp`, which exits 2 at the start without one (`--list-tools` and
+`--new-token` need none) and pins the profile given with `Pinned`, checked on each call. Commands that read a
+file or folder named on the command line (`import csv`, `import inspect`, `import scan <DIR>`)
+work without `--profile` and then touch no config (`own_input` in `main.rs`); a `--profile` given
+is checked against the configured ones, read only, exit 2 when unknown. The profile-free ones
+(`info`, `completions`, `self-update`, `auth status`, `config path|show`, `profiles …`) need no
+`--profile` and refuse one (exit 2). No variable chooses an inbox: `CHSE_INBOX`, 0.2's,
+makes `mcp` exit 2.
+
+- Each profile's inbox is `profiles.<NAME>.inbox` in the config. 0.2's top-level `inbox` is read
+  only by the profile that adopted it (`legacy_credential` = `inbox`, `config::LEGACY_INBOX`), and
+  that profile's `config set inbox` writes it there, where 0.2 reads it.
+- chse keeps nothing outside the config, so a rename moves nothing and `profiles leftovers` is
+  always empty. **`profiles remove` forgets the setting and never touches the folder or its files**;
+  a test holds it to that.
+- Every config write is `ConfigStore::update`. Tests give each process its own `HOME` and
+  `XDG_CONFIG_HOME` (the config lock is under `HOME`).
+- The README's "roll back" and "way back" blocks are run by
+  `the_documented_rollback_and_way_back_are_safe_to_run_twice`; change both together.
 
 ## Reuse before you write
 
@@ -95,8 +121,9 @@ stamp, and a skipped row is counted and never quoted. New text from a file goes 
 - `tests/mcp_stdio.rs`, `tests/mcp_http.rs` — the real binary over each transport
 - `tests/packaging.rs` — the `.mcpb` manifest against the binary it packages
 
-Tests redirect `XDG_CONFIG_HOME` and use the OS temp dir, so they never read or
-clobber a developer's real `chse` config or inbox.
+Tests give every process its own `HOME` and `XDG_CONFIG_HOME` and remove `CHSE_INBOX`, so they
+never read or clobber a developer's real `chse` config or inbox. `make smoke` does the same in a
+scratch home.
 
 ## Shipping
 

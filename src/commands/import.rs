@@ -4,10 +4,9 @@
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
-use pk_cli_config::ConfigStore;
+use pk_cli_config::profile::StoredProfile;
 use pk_cli_core::{output, CliError, CommonArgs, Paged, RangeArgs};
 
-use crate::config::Config;
 use crate::dto::{self, CsvFileReport, Transaction};
 use crate::parser::{self, ParsedFile};
 use crate::scan;
@@ -15,11 +14,15 @@ use crate::scan;
 #[derive(Subcommand, Debug)]
 pub enum ImportCmd {
     /// Parse one Chase CSV export into transactions (transaction-list/v1).
+    /// Reads the file named and nothing kept, so it works without --profile.
     Csv(CsvArgs),
-    /// Find Chase-shaped CSV exports in a directory (chase-csv-file-list/v1).
+    /// Find Chase-shaped CSV exports in a folder (chase-csv-file-list/v1): the
+    /// DIR given, or else the inbox of the profile given with --profile.
+    #[command(after_help = crate::config::WHERE_IT_IS)]
     Scan(ScanArgs),
     /// Report what one CSV file is, including per-row parse errors
-    /// (chase-csv-file/v1).
+    /// (chase-csv-file/v1). Reads the file named and nothing kept, so it works
+    /// without --profile.
     Inspect { file: PathBuf },
 }
 
@@ -36,7 +39,9 @@ pub struct CsvArgs {
 
 #[derive(Args, Debug)]
 pub struct ScanArgs {
-    /// Directory to scan. Defaults to the configured `inbox`.
+    /// Directory to scan. Without it, the inbox of the profile given with
+    /// --profile (required then); with it, the command works without
+    /// --profile.
     pub dir: Option<PathBuf>,
     /// Descend into subdirectories.
     #[arg(short, long)]
@@ -52,10 +57,14 @@ pub struct ScanArgs {
     pub strict: bool,
 }
 
-pub fn run(cmd: &ImportCmd, store: &ConfigStore, common: &CommonArgs) -> Result<(), CliError> {
+/// The profile `--profile` names and its inbox, if one is set. Called only
+/// where an inbox is read; without `--profile` it is exit 2.
+pub type ProfileInbox<'a> = &'a dyn Fn() -> Result<(StoredProfile, Option<String>), CliError>;
+
+pub fn run(cmd: &ImportCmd, inbox: ProfileInbox<'_>, common: &CommonArgs) -> Result<(), CliError> {
     match cmd {
         ImportCmd::Csv(args) => csv(args, common),
-        ImportCmd::Scan(args) => scan_dir(args, store, common),
+        ImportCmd::Scan(args) => scan_dir(args, inbox, common),
         ImportCmd::Inspect { file } => inspect(file, common),
     }
 }
@@ -96,9 +105,9 @@ fn csv(args: &CsvArgs, common: &CommonArgs) -> Result<(), CliError> {
     Ok(())
 }
 
-fn scan_dir(args: &ScanArgs, store: &ConfigStore, common: &CommonArgs) -> Result<(), CliError> {
+fn scan_dir(args: &ScanArgs, inbox: ProfileInbox<'_>, common: &CommonArgs) -> Result<(), CliError> {
     args.range.validate()?;
-    let dir = resolve_dir(args.dir.as_deref(), store)?;
+    let dir = resolve_dir(args.dir.as_deref(), inbox)?;
 
     let candidates = scan::find_csvs(&dir, args.recursive)?;
     let chase: Vec<PathBuf> = candidates
@@ -168,19 +177,24 @@ fn inspect(file: &Path, common: &CommonArgs) -> Result<(), CliError> {
     Ok(())
 }
 
-/// Directory argument, else the configured inbox, else a usage error naming
-/// both ways to supply it.
-fn resolve_dir(arg: Option<&Path>, store: &ConfigStore) -> Result<PathBuf, CliError> {
+/// Directory argument, else the inbox of the profile `--profile` names, else
+/// an error naming both ways to supply one.
+fn resolve_dir(arg: Option<&Path>, inbox: ProfileInbox<'_>) -> Result<PathBuf, CliError> {
     if let Some(dir) = arg {
         return Ok(dir.to_path_buf());
     }
-    let cfg: Config = store.load()?;
-    cfg.inbox.map(PathBuf::from).ok_or_else(|| {
-        CliError::Usage(
-            "no directory given and no `inbox` configured — pass a DIR or run \
-             `chse config set inbox <PATH>`"
-                .into(),
-        )
+    let (profile, inbox) = inbox().map_err(|e| {
+        let then = e.remedy().map(|r| format!("; {r}")).unwrap_or_default();
+        e.with_remedy(format!(
+            "pass a DIR, or --profile <NAME> to read that profile's inbox{then}"
+        ))
+    })?;
+    let name = profile.name();
+    inbox.map(PathBuf::from).ok_or_else(|| {
+        CliError::Usage(format!(
+            "no directory given and profile `{name}` has no `inbox` — pass a DIR or run \
+             `chse config set inbox <PATH> --profile {name}`"
+        ))
     })
 }
 

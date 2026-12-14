@@ -65,16 +65,17 @@ fn the_manifest_lists_exactly_the_served_tools() {
     assert_eq!(listed, served);
 }
 
-/// Nothing here is a credential. The one setting is the folder of exports, a plain
-/// path, and it reaches the binary as `$CHSE_INBOX` on every platform.
+/// Nothing here is a credential. The one setting is the chse profile, whose inbox the
+/// tools read, and it reaches the binary as `--profile` on every platform. No
+/// variable chooses the folder: chse 0.2's `CHSE_INBOX` is refused.
 #[test]
-fn every_platform_runs_mcp_with_the_chosen_folder_and_no_credential() {
+fn every_platform_runs_mcp_with_the_chosen_profile_and_no_credential() {
     let m = manifest();
     let settings = m["user_config"].as_object().unwrap();
-    assert_eq!(settings.keys().collect::<Vec<_>>(), ["inbox"]);
-    assert_eq!(settings["inbox"]["type"], "directory");
-    assert_eq!(settings["inbox"]["required"], true);
-    assert!(settings["inbox"].get("sensitive").is_none());
+    assert_eq!(settings.keys().collect::<Vec<_>>(), ["profile"]);
+    assert_eq!(settings["profile"]["type"], "string");
+    assert_eq!(settings["profile"]["required"], true);
+    assert!(settings["profile"].get("sensitive").is_none());
 
     let config = &m["server"]["mcp_config"];
     let mut configs = vec![config.clone()];
@@ -82,7 +83,11 @@ fn every_platform_runs_mcp_with_the_chosen_folder_and_no_credential() {
         configs.push(config["platform_overrides"][os].clone());
     }
     for c in &configs {
-        assert_eq!(c["args"], json!(["mcp"]), "{c}");
+        assert_eq!(
+            c["args"],
+            json!(["mcp", "--profile", "${user_config.profile}"]),
+            "{c}"
+        );
         assert!(
             c["command"]
                 .as_str()
@@ -90,14 +95,11 @@ fn every_platform_runs_mcp_with_the_chosen_folder_and_no_credential() {
                 .starts_with("${__dirname}/server/"),
             "{c}"
         );
-        assert_eq!(
-            c["env"],
-            json!({"CHSE_INBOX": "${user_config.inbox}"}),
-            "{c}"
-        );
+        assert!(c.get("env").is_none(), "{c}");
     }
     let text = m["long_description"].as_str().unwrap();
     assert!(text.contains("goes to Claude"), "{text}");
     assert!(text.contains("left as a date stamp"), "{text}");
+    assert!(text.contains("--profile <NAME>"), "{text}");
     assert_eq!(m["license"], "AGPL-3.0-only");
 }
