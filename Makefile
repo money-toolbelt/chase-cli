@@ -70,7 +70,8 @@ smoke: release
 	expect 2 --json import scan; \
 	chse config set inbox "$$PWD/tests/fixtures" --profile smoke; \
 	chse --json -q import scan --profile smoke >/dev/null; \
-	expect 2 --json import csv tests/fixtures/card-modern.csv --profile smoke; \
+	chse --json -q import csv tests/fixtures/card-modern.csv --profile smoke >/dev/null; \
+	expect 2 --json import csv tests/fixtures/card-modern.csv --profile nobody; \
 	code=0; CHSE_INBOX=/nonexistent HOME="$$d" XDG_CONFIG_HOME="$$d/.config" \
 		./target/release/$(BIN) mcp --profile smoke </dev/null >/dev/null 2>&1 || code=$$?; \
 	test $$code -eq 2 || { echo "smoke: CHSE_INBOX was not refused (exit $$code)"; exit 1; }; \

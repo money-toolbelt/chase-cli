@@ -56,8 +56,10 @@ profile with its own `inbox`. Every command that reads an inbox needs
 is no default profile, no variable picks one, and a lone profile is never picked: without
 `--profile` such a command exits 2 (reason `profile_required`) and lists the profiles.
 Commands that read a file or folder you name (`import csv`, `import inspect`,
-`import scan <DIR>`) read no profile's inbox and refuse `--profile`, as do `info`,
-`completions`, `self-update`, `auth status`, `config path|show` and `profiles …`.
+`import scan <DIR>`) read no inbox and nothing kept, so they work without `--profile`.
+Given one, they check it against the configured profiles (exit 2 for an unknown name)
+and write nothing. `info`, `completions`, `self-update`, `auth status`, `config path|show`
+and `profiles …` act on no profile and need no `--profile`; they refuse one (exit 2).
 
 Where each profile's inbox is kept: a setting in chse's config file (`chse config path`),
 `profiles.<NAME>.inbox`, or, for the profile that adopted the inbox chse 0.2 used, the
@@ -155,7 +157,7 @@ folder of exports. Then install 0.2.1 and delete `config.json.profiles` and
 | Command | Emits |
 |---|---|
 | `import csv <FILE>` | `transaction-list/v1` |
-| `import scan [DIR]` | `chase-csv-file-list/v1` — Chase-shaped CSVs found by header signature in DIR, or in the inbox of `--profile <NAME>` |
+| `import scan [DIR]` | `chase-csv-file-list/v1` — Chase-shaped CSVs found by header signature in DIR (works without `--profile`), or in the inbox of `--profile <NAME>` |
 | `import scan --transactions` | `transaction-list/v1`, merged across every file found |
 | `import inspect <FILE>` | `chase-csv-file/v1` — variant, counts, date span, per-row errors |
 | `auth status` | `auth-status/v1` — always `required: false` |
@@ -170,7 +172,7 @@ Global flags: `--json`, `-v/--verbose`, `-q/--quiet`, `--no-color`,
 `YYYY-MM-DD`); `--limit` returns the *most recent* N. `--strict` turns skipped
 rows into a hard failure.
 
-Exit codes: `0` ok · `2` usage, also a missing or unknown `--profile`, `--profile` on a command that takes none, or `CHSE_INBOX` set for `mcp` · `3` `mcp --http` without a bearer token · `4`
+Exit codes: `0` ok · `2` usage, also a missing or unknown `--profile`, `--profile` on a command that acts on no profile, or `CHSE_INBOX` set for `mcp` · `3` `mcp --http` without a bearer token · `4`
 file/directory not found · `5` not a recognized Chase export, `--strict` with
 unparseable rows, or the config lock held by another process for over 10 s (retry).
 

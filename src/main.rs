@@ -156,14 +156,33 @@ fn refuse_old_inbox_variable() -> Result<(), CliError> {
     }
 }
 
+/// A read of what the caller names (`import csv`, `import inspect`,
+/// `import scan <DIR>`): it reads no inbox and nothing kept, so it works
+/// without --profile. A `--profile` given is still checked against the
+/// configured ones (a read of the config, nothing written), so a wrong name
+/// never passes in silence; without one, the config is not touched.
+fn own_input(cli: &Cli) -> Result<(), CliError> {
+    match cli.profile.profile {
+        Some(_) => profile(cli).map(drop),
+        None => Ok(()),
+    }
+}
+
+/// Whether `command` reads only what the caller names.
+fn reads_own_input(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Import(
+            ImportCmd::Csv(_)
+                | ImportCmd::Inspect { .. }
+                | ImportCmd::Scan(ScanArgs { dir: Some(_), .. })
+        )
+    )
+}
+
 /// The command a `--profile` given to it would be ignored by, if any.
 fn takes_no_profile(command: &Command) -> Option<&'static str> {
     match command {
-        Command::Import(ImportCmd::Csv(_)) => Some("import csv"),
-        Command::Import(ImportCmd::Inspect { .. }) => Some("import inspect"),
-        Command::Import(ImportCmd::Scan(ScanArgs { dir: Some(_), .. })) => {
-            Some("import scan <DIR>")
-        }
         Command::Auth(_) => Some("auth status"),
         Command::Config(ConfigCmd::Path) => Some("config path"),
         Command::Config(ConfigCmd::Show) => Some("config show"),
@@ -176,11 +195,11 @@ fn takes_no_profile(command: &Command) -> Option<&'static str> {
 }
 
 fn run(cli: &Cli) -> Result<(), CliError> {
-    // A command that reads no profile's inbox takes no --profile: given there,
-    // it would read as if it chose something.
+    // A command that acts on no profile takes no --profile: given there, it
+    // would read as if it chose something.
     if let (Some(_), Some(command)) = (&cli.profile.profile, takes_no_profile(&cli.command)) {
         return Err(CliError::Usage(format!(
-            "`{BIN} {command}` reads no profile's inbox, so it takes no --profile"
+            "`{BIN} {command}` acts on no profile, so it takes no --profile"
         )));
     }
     let common = &cli.common;
@@ -197,6 +216,9 @@ fn run(cli: &Cli) -> Result<(), CliError> {
             pk_cli_mcp::run(args, ChaseTools::new(ProfileInbox::new(config, pinned)))
         }
         Command::Import(cmd) => {
+            if reads_own_input(&cli.command) {
+                own_input(cli)?;
+            }
             let inbox = || -> Result<(StoredProfile, Option<String>), CliError> {
                 let (cfg, stored) = profile(cli)?;
                 let inbox = cfg.inbox(&stored)?;

@@ -14,9 +14,11 @@ signal.
   Without it a command exits 2 (reason `profile_required`) and lists the profiles.
   Callers must pass it: the Claude Code plugin's `chse mcp`, an `mcp add` made by hand,
   a launchd agent for `mcp --http`.
-- `import csv`, `import inspect` and `import scan <DIR>` read what they are given and no
-  profile's inbox, so they refuse `--profile` (exit 2), as do `info`, `completions`,
-  `self-update`, `auth status`, `config path|show` and `profiles …`.
+- `import csv`, `import inspect` and `import scan <DIR>` read what they are given and
+  nothing kept, so they work without `--profile`, as in 0.2. A `--profile` given is
+  checked against the configured profiles (exit 2 for an unknown name), and nothing is
+  written. `info`, `completions`, `self-update`, `auth status`, `config path|show` and
+  `profiles …` act on no profile, need no `--profile` and refuse one (exit 2).
 - **Run `chse profiles adopt <NAME>` once** to keep 0.2's `inbox`: it becomes that
   profile's, where it is, at the top of `config.json`, where 0.2 reads it. No other profile
   reads it, and nothing reads it without `--profile`. README, "Upgrading from 0.2".

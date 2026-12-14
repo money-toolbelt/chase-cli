@@ -624,16 +624,12 @@ fn a_lone_profile_is_not_picked() {
     assert_eq!(v["error"]["reason"], "profile_required");
 }
 
-/// A command that reads no profile's inbox refuses `--profile`, which would
-/// read as if it chose something.
+/// A command that acts on no profile refuses `--profile`, which would read
+/// as if it chose something.
 #[test]
-fn a_command_that_reads_no_inbox_refuses_a_profile() {
+fn a_command_that_acts_on_no_profile_refuses_one() {
     let home = Home::new();
     home.ok(&["profiles", "add", "home"]);
-    let card = fixture("card-modern.csv");
-    let card = card.to_str().unwrap();
-    let dir = fixtures_dir();
-    let dir = dir.to_str().unwrap();
     for args in [
         &["info"][..],
         &["completions", "bash"],
@@ -641,9 +637,6 @@ fn a_command_that_reads_no_inbox_refuses_a_profile() {
         &["profiles", "list"],
         &["config", "path"],
         &["config", "show"],
-        &["import", "csv", card],
-        &["import", "inspect", card],
-        &["import", "scan", dir],
     ] {
         let mut full = args.to_vec();
         full.extend(["--profile", "home"]);
@@ -986,4 +979,83 @@ fn the_documented_rollback_and_way_back_are_safe_to_run_twice() {
             assert_eq!(scanned(&v), [file], "{under:?} {profile}");
         }
     }
+}
+
+/// Every file under `dir`, with its contents, sorted by path.
+fn tree(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        let Ok(entries) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in entries {
+            let path = e.unwrap().path();
+            if path.is_dir() {
+                todo.push(path);
+            } else {
+                out.push((path.clone(), std::fs::read(&path).unwrap()));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// `import csv`, `import inspect` and `import scan <DIR>` read what the caller
+/// names and nothing kept (lnc's rule): they work without `--profile`, and then
+/// neither read nor write the config, so even a broken one is no error. A
+/// `--profile` given is checked, a read of the config only: a known one works,
+/// an unknown one is exit 2. Nothing is written either way.
+#[test]
+fn a_read_of_what_the_caller_names_works_without_a_profile_and_checks_one_given() {
+    let card = fixture("card-modern.csv");
+    let card = card.to_str().unwrap();
+    let dir = fixtures_dir();
+    let dir = dir.to_str().unwrap();
+    let reads: [&[&str]; 3] = [
+        &["-q", "import", "csv", card],
+        &["-q", "import", "inspect", card],
+        &["-q", "import", "scan", dir],
+    ];
+
+    // Empty home: nothing is made.
+    let home = Home::new();
+    for args in reads {
+        home.ok(args);
+    }
+    assert!(
+        tree(home.dir.path()).is_empty(),
+        "{:?}",
+        tree(home.dir.path())
+    );
+
+    // A config that does not parse is not read without --profile.
+    std::fs::create_dir_all(home.config_dir()).unwrap();
+    std::fs::write(home.config_dir().join("config.json"), "{not json").unwrap();
+    for args in reads {
+        home.ok(args);
+    }
+
+    // With profiles and an inbox: nothing changes, with or without --profile.
+    let home = Home::new();
+    let before = exports(&home, "before", &["checking.csv"]);
+    home.before_profiles(&before);
+    home.ok(&["profiles", "adopt", "home"]);
+    home.ok(&["profiles", "add", "work"]);
+    let was = tree(home.dir.path());
+    for args in reads {
+        let v = home.ok(args);
+        assert_eq!(
+            v,
+            home.ok(&[args, &["--profile", "home"][..]].concat()),
+            "{args:?}"
+        );
+        home.ok(&[args, &["--profile", "work"][..]].concat());
+        let e = home.fails(&[args, &["--profile", "nobody"][..]].concat(), 2);
+        assert_eq!(e["error"]["reason"], "profile_unknown", "{args:?}");
+        let e = home.fails(&[args, &["--profile", "Not A Name"][..]].concat(), 2);
+        assert_eq!(e["error"]["code"], "usage", "{args:?}");
+    }
+    assert_eq!(tree(home.dir.path()), was, "nothing was written");
 }

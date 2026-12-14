@@ -14,14 +14,15 @@ use crate::scan;
 #[derive(Subcommand, Debug)]
 pub enum ImportCmd {
     /// Parse one Chase CSV export into transactions (transaction-list/v1).
-    /// Reads the file named, so it takes no --profile.
+    /// Reads the file named and nothing kept, so it works without --profile.
     Csv(CsvArgs),
     /// Find Chase-shaped CSV exports in a folder (chase-csv-file-list/v1): the
     /// DIR given, or else the inbox of the profile given with --profile.
     #[command(after_help = crate::config::WHERE_IT_IS)]
     Scan(ScanArgs),
     /// Report what one CSV file is, including per-row parse errors
-    /// (chase-csv-file/v1). Reads the file named, so it takes no --profile.
+    /// (chase-csv-file/v1). Reads the file named and nothing kept, so it works
+    /// without --profile.
     Inspect { file: PathBuf },
 }
 
@@ -39,7 +40,8 @@ pub struct CsvArgs {
 #[derive(Args, Debug)]
 pub struct ScanArgs {
     /// Directory to scan. Without it, the inbox of the profile given with
-    /// --profile (required then); with it, no --profile.
+    /// --profile (required then); with it, the command works without
+    /// --profile.
     pub dir: Option<PathBuf>,
     /// Descend into subdirectories.
     #[arg(short, long)]
