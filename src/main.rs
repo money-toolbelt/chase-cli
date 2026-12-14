@@ -86,7 +86,8 @@ enum Command {
     /// Desktop and any MCP client. With --http, on 127.0.0.1 behind a bearer token, for
     /// your own Cloudflare Worker (see README). The tools read only the inbox of the
     /// profile given with --profile, and no argument can name a path. Without
-    /// --profile the tools are listed and every call says to name one.
+    /// --profile it does not start (exit 2, listing the profiles); --list-tools
+    /// and --new-token need none.
     #[command(after_help = WHERE_IT_IS)]
     Mcp(pk_cli_mcp::McpArgs),
     /// Update to the latest release from GitHub.
@@ -210,6 +211,15 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Mcp(args) => {
             refuse_old_inbox_variable()?;
             let config = store(cli);
+            // A server reads an account's inbox, so it needs --profile at the
+            // start: without one, exit 2 listing the profiles, before anything
+            // is served. Listing the tools and making the `--http` bearer
+            // token read no inbox and need none. A profile given is pinned and
+            // checked on each call, so one added later is found.
+            if cli.profile.profile.is_none() && !args.list_tools && !args.new_token {
+                let profiles = config.load::<Config>()?.profiles;
+                cli.profile.require(&profiles, BIN)?;
+            }
             let pinned = Pinned::at_start(cli.profile.profile.as_deref(), || {
                 Ok(config.load::<Config>()?.profiles)
             });

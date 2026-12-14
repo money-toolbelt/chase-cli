@@ -23,7 +23,7 @@ dates, amounts, descriptions and categories, and your exports' file names and da
 Exports hold the real activity of your accounts, so choose the folder with that in mind.
 
 No tool takes a path. The tools read the `inbox` of the profile the server was started
-with (`chse mcp --profile <NAME>`), from the config in `--config` or `~/.config/chse`; no
+with (`chse mcp --profile <NAME>`), from the config in `--config` or `${XDG_CONFIG_HOME:-~/.config}/chse`; no
 variable chooses the folder (0.2's `CHSE_INBOX` is refused, exit 2). The profile is pinned
 by its storage name: a rename is followed, and once it is removed every call is refused,
 even if another profile then takes its name, so the server never reads another account's
@@ -71,7 +71,7 @@ mcp-http-token`.
 
 ## What chse keeps, and what it never touches
 
-chse keeps no copy of your exports. The files it keeps are in `~/.config/chse/`:
+chse keeps no copy of your exports. The files it keeps are beside its config, `${XDG_CONFIG_HOME:-~/.config}/chse/` (or the `--config` file), and the config lock is under `~/.config/chse/`:
 
 - `config.json`: the profiles, by name and storage name, and each profile's `inbox`, the
   path of a folder of one account's exports (`profiles.<NAME>.inbox`, or, for the profile

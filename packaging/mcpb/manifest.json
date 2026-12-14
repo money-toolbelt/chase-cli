@@ -69,7 +69,7 @@
     "profile": {
       "type": "string",
       "title": "chse profile",
-      "description": "The chse profile (one account's folder of Chase CSV exports) the tools read: a name from `chse profiles list`. Its folder is set in a terminal with `chse config set inbox <folder> --profile <NAME>`.",
+      "description": "The chse profile (one account's folder of Chase CSV exports) the tools read: a name from `chse profiles list`. Required: the server does not start without it. Set its folder first, in a terminal, with `chse config set inbox <folder> --profile <NAME>`.",
       "required": true
     }
   },

@@ -194,27 +194,55 @@ fn a_relative_inbox_is_refused_without_repeating_it() {
     }
 }
 
-/// Started without --profile, the server lists its tools and every call says to
-/// name one; a lone profile is not picked.
+/// A server reads an account's inbox, so without --profile it does not start:
+/// exit 2, reason `profile_required`, listing the profiles. A lone profile is
+/// not picked. Listing the tools still needs none.
 #[test]
-fn without_a_profile_the_tools_are_listed_and_a_call_asks_for_one() {
+fn without_a_profile_the_server_does_not_start_and_lists_the_profiles() {
     let command = chse("no-profile", Some(&fixtures()));
     let args: Vec<_> = command.get_args().map(|a| a.to_owned()).collect();
-    let mut command = Command::new(command.get_program());
+    let bare = || {
+        let mut c = Command::new(command.get_program());
+        c.args(&args[..2])
+            .env_remove("CHSE_INBOX")
+            .env("HOME", env!("CARGO_TARGET_TMPDIR"))
+            .env("XDG_CONFIG_HOME", env!("CARGO_TARGET_TMPDIR"));
+        c
+    };
+    let out = bare()
+        .args(["--json", "mcp"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["error"]["reason"], "profile_required", "{v}");
+    assert!(
+        v["error"]["message"].as_str().unwrap().contains("home"),
+        "the profiles are listed: {v}"
+    );
+
+    let out = bare().args(["mcp", "--list-tools"]).output().unwrap();
+    assert!(out.status.success());
+}
+
+/// A profile given that is not configured yet is pinned by the first call that
+/// finds it: the server starts, and a call says what is missing.
+#[test]
+fn a_profile_not_configured_yet_starts_and_a_call_names_it() {
+    let mut command = chse("unknown-profile", Some(&fixtures()));
+    let args: Vec<_> = command.get_args().map(|a| a.to_owned()).collect();
+    command = Command::new(command.get_program());
     command
         .args(&args[..2])
+        .args(["--profile", "other"])
         .env_remove("CHSE_INBOX")
         .env("HOME", env!("CARGO_TARGET_TMPDIR"))
         .env("XDG_CONFIG_HOME", env!("CARGO_TARGET_TMPDIR"));
     let mut s = Server::start(command);
     s.initialize();
-    let list = s.request(1, "tools/list", json!({}));
-    assert_eq!(
-        list["result"]["tools"].as_array().unwrap().len(),
-        TOOLS.len()
-    );
     let call = s.request(
-        2,
+        1,
         "tools/call",
         json!({"name": "chase_exports", "arguments": {}}),
     );

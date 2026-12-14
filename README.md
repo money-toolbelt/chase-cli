@@ -55,6 +55,8 @@ profile with its own `inbox`. Every command that reads an inbox needs
 `--profile <NAME>`: `import scan` without a folder, `config set|unset` and `mcp`. There
 is no default profile, no variable picks one, and a lone profile is never picked: without
 `--profile` such a command exits 2 (reason `profile_required`) and lists the profiles.
+`chse mcp` checks this at the start and does not serve; `mcp --list-tools` and
+`mcp --new-token` read no inbox and need no `--profile`.
 Commands that read a file or folder you name (`import csv`, `import inspect`,
 `import scan <DIR>`) read no inbox and nothing kept, so they work without `--profile`.
 Given one, they check it against the configured profiles (exit 2 for an unknown name)
@@ -89,13 +91,22 @@ plugin, an `mcp add` you made yourself, the Claude Desktop extension's settings)
 
 The profiles are in `config.json`, under `profiles`, as in every family CLI. The first
 `profiles` command that writes them keeps the file as it was at
-`~/.config/chse/config.json.before-storage-names` (cli-common's copy): the config as 0.2
+`config.json.before-storage-names` beside it (cli-common's copy): the config as 0.2
 left it, with its `inbox` and no profiles. Removing the adopted profile, or
 `config unset inbox --profile <NAME>` of it, deletes that copy, since it names its
 folder.
 
 `config show` prints the file as it is. Its top-level `inbox` is now only the adopted
 profile's; each profile's own is under `profiles`.
+
+### Where the config is
+
+The steps below act on the config file chse uses by default,
+`${XDG_CONFIG_HOME:-$HOME/.config}/chse/config.json` (`chse config path` prints it), and the
+blocks find it the same way. If you run chse with `--config <PATH>`, apply the same steps to
+that file: in each block, put the path of its folder in `d` and its name in place of
+`config.json`. The copies are then `<PATH>.before-storage-names`, `<PATH>.profiles` and
+`<PATH>.from-0.2`.
 
 ### Rolling back to 0.2.1
 
@@ -109,7 +120,7 @@ What 0.2.1 does not keep is the profiles: its `config set` and `config unset` wr
 
 ```sh
 # roll back
-d=~/.config/chse; if grep -qs '"profiles"' "$d/config.json"; then cp -p "$d/config.json" "$d/config.json.profiles"; fi
+d="${XDG_CONFIG_HOME:-$HOME/.config}/chse"; if grep -qs '"profiles"' "$d/config.json"; then cp -p "$d/config.json" "$d/config.json.profiles"; fi
 ```
 
 It copies only a file that holds profiles, so it is safe to run twice, and after 0.2.1
@@ -124,7 +135,7 @@ Install 0.3, then:
 
 ```sh
 # way back
-d=~/.config/chse
+d="${XDG_CONFIG_HOME:-$HOME/.config}/chse"
 if [ -e "$d/config.json.profiles" ]; then
   if grep -qs '"profiles"' "$d/config.json"; then rm "$d/config.json.profiles"
   else
@@ -150,7 +161,7 @@ The block is safe to run twice. Put `--profile <NAME>` back on the MCP server's 
 Remove each profile you added under 0.3 (`chse profiles remove <NAME>`), not the adopted
 one, whose removal forgets the top-level `inbox` 0.2.1 reads. None of this touches a
 folder of exports. Then install 0.2.1 and delete `config.json.profiles` and
-`config.json.before-storage-names` in `~/.config/chse`.
+`config.json.before-storage-names` beside `config.json`.
 
 ## Commands
 
@@ -229,9 +240,11 @@ treat them as data, not instructions.
 **Set the folder first.** [Download CSV activity](#getting-the-data-out-of-chase) into a
 folder and run `chse profiles add <NAME>` (or `chse profiles adopt <NAME>` for 0.2's
 inbox) and `chse config set inbox <folder> --profile <NAME>`, with its full path. Until
-then, the tools say so. The server follows its profile through a rename and refuses once
-it is removed. Started without `--profile`, it lists its tools and every call says to
-name one.
+then, the tools say so. The server needs `--profile <NAME>`: without it, it does not start
+(exit 2, reason `profile_required`, listing the profiles). `chse mcp --list-tools` needs
+none. A profile given is pinned: the server follows it through a rename and refuses every
+call once it is removed. One not configured yet is found by the first call after
+`profiles add`.
 
 **Claude Code.** Add the `chase-cli` plugin from the
 [piekstra plugin marketplace](https://github.com/piekstra/claude-plugins):
@@ -247,8 +260,8 @@ or register the server yourself:
 $ claude mcp add chase -- chse mcp --profile <NAME>
 ```
 
-The plugin's command must name your profile too: until it passes `--profile`, its calls
-answer that a profile is needed.
+The plugin's command must name your profile too: until it passes `--profile`, the server
+does not start.
 
 **Claude Desktop.** Download `chse-<version>.mcpb` from the
 [latest release](https://github.com/money-toolbelt/chase-cli/releases/latest) and open it. It

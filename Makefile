@@ -65,6 +65,7 @@ smoke: release
 	chse --json -q import csv tests/fixtures/card-modern.csv >/dev/null; \
 	chse --json -q import scan tests/fixtures >/dev/null; \
 	expect 2 --json import scan; \
+	expect 2 --json mcp </dev/null; \
 	expect 2 --json config set inbox "$$PWD/tests/fixtures"; \
 	chse -q profiles add smoke; \
 	expect 2 --json import scan; \

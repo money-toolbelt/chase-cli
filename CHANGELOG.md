@@ -37,9 +37,10 @@ signal.
   `profile-change/v1`). A rename keeps the inbox. **`profiles remove` forgets the
   profile's `inbox` setting and never touches the folder or the files in it.** chse keeps
   nothing else per profile, so `profiles leftovers` lists nothing.
-- `chse mcp --profile <NAME>` follows its profile through a rename and refuses every call
-  once it is removed. Without `--profile` the tools are listed and each call says to name
-  one.
+- `chse mcp` needs `--profile <NAME>` to start: without it, exit 2 (reason
+  `profile_required`) listing the profiles, and nothing is served. `mcp --list-tools` and
+  `mcp --new-token` need none. The server follows its profile through a rename and refuses
+  every call once it is removed.
 - `--help` says where each profile's inbox is kept.
 - Every config write takes the config's lock (`ConfigStore::update`); a lock held by
   another process for over 10 s is exit 5.

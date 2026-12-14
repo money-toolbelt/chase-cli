@@ -66,7 +66,8 @@ do not paste from a real export, not even "just to check".
 A folder of one account's exports is that account's data, so chse is profile-based (cli-common
 DESIGN.md §2.5) without holding a credential. `--profile <NAME>` (`ProfileFlag<profiles::Help>`,
 no env) is required by every command that reads an inbox: `import scan` without a DIR,
-`config set|unset`, and `mcp` (pinned with `Pinned`, checked on each call). Commands that read a
+`config set|unset`, and `mcp`, which exits 2 at the start without one (`--list-tools` and
+`--new-token` need none) and pins the profile given with `Pinned`, checked on each call. Commands that read a
 file or folder named on the command line (`import csv`, `import inspect`, `import scan <DIR>`)
 work without `--profile` and then touch no config (`own_input` in `main.rs`); a `--profile` given
 is checked against the configured ones, read only, exit 2 when unknown. The profile-free ones

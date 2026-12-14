@@ -21,13 +21,18 @@ fn fixtures_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
 }
 
-/// `chse` with `home` as its HOME and config home.
+/// `chse` with `home` as its HOME and `home/.config` as its config home.
 fn chse_in(home: &Path) -> Command {
+    chse_at(home, &home.join(".config"))
+}
+
+/// `chse` with `home` as its HOME and `xdg` as its XDG_CONFIG_HOME.
+fn chse_at(home: &Path, xdg: &Path) -> Command {
     let mut cmd = Command::cargo_bin("chse").unwrap();
     cmd.env_remove("CHSE_INBOX")
         .env("HOME", home)
         .env("USERPROFILE", home)
-        .env("XDG_CONFIG_HOME", home.join(".config"));
+        .env("XDG_CONFIG_HOME", xdg);
     cmd
 }
 
@@ -41,21 +46,38 @@ fn chse() -> Command {
 /// A home of the test's own, for commands that write the config.
 struct Home {
     dir: tempfile::TempDir,
+    /// An XDG_CONFIG_HOME other than `$HOME/.config`, set for chse and for the
+    /// README's blocks alike.
+    xdg: Option<PathBuf>,
 }
 
 impl Home {
     fn new() -> Home {
         Home {
             dir: tempfile::tempdir().unwrap(),
+            xdg: None,
         }
     }
 
+    /// A home whose XDG_CONFIG_HOME is a folder of its own, not `~/.config`.
+    fn with_xdg() -> Home {
+        let mut home = Home::new();
+        home.xdg = Some(home.dir.path().join("elsewhere").join("config"));
+        home
+    }
+
+    fn config_home(&self) -> PathBuf {
+        self.xdg
+            .clone()
+            .unwrap_or_else(|| self.dir.path().join(".config"))
+    }
+
     fn chse(&self) -> Command {
-        chse_in(self.dir.path())
+        chse_at(self.dir.path(), &self.config_home())
     }
 
     fn config_dir(&self) -> PathBuf {
-        self.dir.path().join(".config").join("chse")
+        self.config_home().join("chse")
     }
 
     /// What chse 0.2 left: a config with a top-level inbox.
@@ -594,12 +616,24 @@ fn every_command_that_reads_an_inbox_needs_a_profile_and_lists_them() {
         &["import", "scan"][..],
         &["config", "set", "inbox", "/exports"],
         &["config", "unset", "inbox"],
+        &["mcp"],
+        &["mcp", "--http", "--port", "8738"],
     ] {
         let v = home.fails(args, 2);
         assert_eq!(v["error"]["reason"], "profile_required", "{args:?}");
     }
     home.ok(&["profiles", "add", "home"]);
     home.ok(&["profiles", "add", "work"]);
+    for args in [&["mcp"][..], &["mcp", "--http", "--port", "8738"]] {
+        let v = home.fails(args, 2);
+        let message = v["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("home") && message.contains("work"),
+            "{args:?}: {message}"
+        );
+    }
+    // Listing the tools needs no profile.
+    home.chse().args(["mcp", "--list-tools"]).assert().success();
     let v = home.fails(&["import", "scan"], 2);
     let message = v["error"]["message"].as_str().unwrap();
     assert!(
@@ -841,14 +875,16 @@ fn readme_block(first: &str) -> String {
 /// Runs `block` with nothing but `PATH` and the test's `HOME`, so a command
 /// added to it can never reach the installed binary or the real config.
 /// Whether it succeeded.
-fn run_block(home: &Path, block: &str) -> bool {
-    let out = std::process::Command::new("sh")
-        .args(["-c", block])
+fn run_block(home: &Path, xdg: Option<&Path>, block: &str) -> bool {
+    let mut sh = std::process::Command::new("sh");
+    sh.args(["-c", block])
         .env_clear()
         .env("PATH", "/usr/bin:/bin")
-        .env("HOME", home)
-        .output()
-        .unwrap();
+        .env("HOME", home);
+    if let Some(xdg) = xdg {
+        sh.env("XDG_CONFIG_HOME", xdg);
+    }
+    let out = sh.output().unwrap();
     if !out.status.success() {
         eprintln!("block stopped: {}", String::from_utf8_lossy(&out.stderr));
     }
@@ -877,9 +913,10 @@ impl Home {
     /// Runs the README's block twice; both runs must succeed, and the second
     /// must change nothing.
     fn twice(&self, block: &str) {
-        assert!(run_block(self.dir.path(), block));
+        let xdg = self.xdg.as_deref();
+        assert!(run_block(self.dir.path(), xdg, block));
         let one: Vec<_> = SAVED.iter().map(|f| self.file(f)).collect();
-        assert!(run_block(self.dir.path(), block), "the second run");
+        assert!(run_block(self.dir.path(), xdg, block), "the second run");
         let two: Vec<_> = SAVED.iter().map(|f| self.file(f)).collect();
         assert_eq!(one, two, "the second run changed nothing");
     }
@@ -891,17 +928,40 @@ impl Home {
 /// rewriting it, and the config deleted meanwhile.
 #[test]
 fn the_documented_rollback_and_way_back_are_safe_to_run_twice() {
+    rollback_and_way_back(Home::new);
+}
+
+/// The same with XDG_CONFIG_HOME set to a folder other than `~/.config`: the
+/// blocks find the config where chse does, and leave `~/.config` alone.
+#[test]
+fn the_documented_rollback_and_way_back_follow_xdg_config_home() {
+    rollback_and_way_back(Home::with_xdg);
+    let h = Home::with_xdg();
+    let before = exports(&h, "before", &["card-modern.csv"]);
+    h.before_profiles(&before);
+    h.ok(&["profiles", "adopt", "home"]);
+    h.twice(&readme_block("roll back"));
+    assert!(h.file("config.json.profiles").is_some());
+    // Only the config's lock is under ~/.config (cli-common keeps it under
+    // HOME); no config and no copy is.
+    let default = h.dir.path().join(".config").join("chse");
+    for f in SAVED.iter().chain(&["config.json.before-storage-names"]) {
+        assert!(!default.join(f).exists(), "{f} under ~/.config");
+    }
+}
+
+fn rollback_and_way_back(new: fn() -> Home) {
     let back = readme_block("roll back");
     let forward = readme_block("way back");
 
     // No config at all: both blocks do nothing.
-    let h = Home::new();
+    let h = new();
     h.twice(&back);
     h.twice(&forward);
     assert!(!h.config_dir().exists());
 
     // A 0.2 config, no profiles: nothing to save, nothing to put back.
-    let h = Home::new();
+    let h = new();
     let before = exports(&h, "before", &["card-modern.csv"]);
     h.before_profiles(&before);
     let old = h.file("config.json").unwrap();
@@ -913,7 +973,7 @@ fn the_documented_rollback_and_way_back_are_safe_to_run_twice() {
 
     // A 0.3 config, with the adopted profile and one added.
     for under in [Under02::Nothing, Under02::Rewrote, Under02::Deleted] {
-        let h = Home::new();
+        let h = new();
         let before = exports(&h, "before", &["card-modern.csv"]);
         let own = exports(&h, "own", &["checking.csv"]);
         h.before_profiles(&before);
