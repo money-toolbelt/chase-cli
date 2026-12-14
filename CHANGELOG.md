@@ -9,9 +9,11 @@ signal.
 **Breaking**
 
 - **Each account is a profile with its own inbox, and every command that reads an inbox
-  needs `--profile <NAME>`**: `import scan` without a DIR, `config set|unset`, and `mcp`'s
-  tool calls. There is no default, also with one profile, and no variable names one.
-  Without it a command exits 2 (reason `profile_required`) and lists the profiles.
+  needs `--profile <NAME>`**: `import scan` without a DIR, `config set|unset`, and `mcp`.
+  There is no default, also with one profile, and no variable names one. Without it a
+  command exits 2 (reason `profile_required`) and lists the profiles; `chse mcp` without
+  it does not start at all, over stdio or `--http`. `mcp --list-tools` and
+  `mcp --new-token` act on no account and need none.
   Callers must pass it: the Claude Code plugin's `chse mcp`, an `mcp add` made by hand,
   a launchd agent for `mcp --http`.
 - `import csv`, `import inspect` and `import scan <DIR>` read what they are given and
