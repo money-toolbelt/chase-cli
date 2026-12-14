@@ -113,6 +113,24 @@ jobs:
             mkdir -p "bin/$t"
             cp "target/$t/release/$exe" "bin/$t/"
           done
+      # The shipped binary of this runner's own target, in a scratch home: it
+      # starts, and a command that reads an inbox without --profile is exit 2,
+      # not a read of some other folder. Nothing here reads a file of anyone's.
+      - name: Check the shipped binary needs --profile
+        run: |
+          set -euo pipefail
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          exe=chse
+          case "$host" in *windows*) exe=chse.exe ;; esac
+          b="bin/$host/$exe"
+          test -x "$b" || { echo "::error::$b was not built"; exit 1; }
+          scratch=$(mktemp -d)
+          run() { env -u CHSE_INBOX HOME="$scratch" USERPROFILE="$scratch" XDG_CONFIG_HOME="$scratch/.config" "$b" "$@"; }
+          run --version
+          code=0; run --json import scan >/dev/null 2>&1 || code=$?
+          if [ "$code" -ne 2 ]; then
+            echo "::error::import scan without --profile exited $code, not 2"; exit 1
+          fi
       # Claude Desktop picks a binary by OS, not by CPU, so the .mcpb carries
       # one universal macOS binary.
       - name: Universal macOS binary

@@ -1,9 +1,9 @@
 //! Offline surface tests: the command tree, flags, exit codes, and the JSON
 //! output contract (SPEC v1 §1.4/§1.5).
 //!
-//! No network, no keychain, no real account. `XDG_CONFIG_HOME` is redirected
-//! at a scratch directory so nothing here can read or clobber the developer's
-//! own `chse` config.
+//! No network, no keychain, no real account. Every process gets a scratch
+//! `HOME` and `XDG_CONFIG_HOME`, and `CHSE_INBOX` removed, so nothing here can
+//! read or clobber the developer's own `chse` config or inbox.
 
 use std::path::{Path, PathBuf};
 
@@ -21,17 +21,65 @@ fn fixtures_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")
 }
 
-/// A scratch config home, empty and unwritten by default.
-fn config_home() -> PathBuf {
-    let dir = std::env::temp_dir().join("chse-surface-tests/config");
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+/// `chse` with `home` as its HOME and config home.
+fn chse_in(home: &Path) -> Command {
+    let mut cmd = Command::cargo_bin("chse").unwrap();
+    cmd.env_remove("CHSE_INBOX")
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("XDG_CONFIG_HOME", home.join(".config"));
+    cmd
 }
 
+/// `chse` for a command that writes no config: a scratch home no test writes.
 fn chse() -> Command {
-    let mut cmd = Command::cargo_bin("chse").unwrap();
-    cmd.env("XDG_CONFIG_HOME", config_home());
-    cmd
+    let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("surface-empty-home");
+    std::fs::create_dir_all(&home).unwrap();
+    chse_in(&home)
+}
+
+/// A home of the test's own, for commands that write the config.
+struct Home {
+    dir: tempfile::TempDir,
+}
+
+impl Home {
+    fn new() -> Home {
+        Home {
+            dir: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn chse(&self) -> Command {
+        chse_in(self.dir.path())
+    }
+
+    fn config_dir(&self) -> PathBuf {
+        self.dir.path().join(".config").join("chse")
+    }
+
+    /// What chse 0.2 left: a config with a top-level inbox.
+    fn before_profiles(&self, inbox: &Path) {
+        std::fs::create_dir_all(self.config_dir()).unwrap();
+        std::fs::write(
+            self.config_dir().join("config.json"),
+            serde_json::json!({ "inbox": inbox }).to_string(),
+        )
+        .unwrap();
+    }
+
+    fn ok(&self, args: &[&str]) -> Value {
+        json_of(self.chse().arg("--json").args(args))
+    }
+
+    fn fails(&self, args: &[&str], code: i32) -> Value {
+        let out = self.chse().arg("--json").args(args).assert().code(code);
+        serde_json::from_slice(&out.get_output().stdout).expect("one JSON error document")
+    }
+
+    fn config(&self) -> Value {
+        self.ok(&["config", "show"])
+    }
 }
 
 /// Run and parse stdout as exactly one JSON document.
@@ -148,49 +196,38 @@ fn no_color_in_the_environment_never_fails_a_command() {
 }
 
 #[test]
-fn config_roundtrips_through_an_explicit_path() {
-    let path = std::env::temp_dir().join("chse-surface-tests/explicit-config.json");
-    let _ = std::fs::remove_file(&path);
-
-    chse()
-        .args([
-            "--config",
-            path.to_str().unwrap(),
-            "config",
-            "set",
-            "inbox",
-            "/tmp/inbox",
-        ])
+fn config_roundtrips_a_profiles_inbox_through_an_explicit_path() {
+    let home = Home::new();
+    let path = home.dir.path().join("explicit-config.json");
+    let at = path.to_str().unwrap();
+    home.ok(&["--config", at, "profiles", "add", "home"]);
+    home.chse()
+        .args(["--config", at, "config", "set", "inbox", "/exports/home"])
+        .args(["--profile", "home"])
         .assert()
         .success();
+    let v = home.ok(&["--config", at, "config", "show"]);
+    assert_eq!(v["profiles"]["home"]["inbox"], "/exports/home");
+    assert!(v.get("inbox").is_none(), "no top-level inbox: {v}");
 
-    let v = json_of(chse().args([
-        "--json",
-        "--config",
-        path.to_str().unwrap(),
-        "config",
-        "show",
-    ]));
-    assert_eq!(v["inbox"], "/tmp/inbox");
-
-    chse()
+    home.chse()
         .args([
             "--config",
-            path.to_str().unwrap(),
+            at,
             "config",
             "unset",
             "inbox",
+            "--profile",
+            "home",
         ])
         .assert()
         .success();
-    let v = json_of(chse().args([
-        "--json",
-        "--config",
-        path.to_str().unwrap(),
-        "config",
-        "show",
-    ]));
-    assert!(v.get("inbox").is_none());
+    let v = home.ok(&["--config", at, "config", "show"]);
+    assert!(v["profiles"]["home"].get("inbox").is_none(), "{v}");
+    assert!(
+        !home.config_dir().join("config.json").exists(),
+        "only --config was written"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -199,6 +236,7 @@ fn config_roundtrips_through_an_explicit_path() {
 
 #[test]
 fn unknown_config_key_exits_2_with_a_json_error_dto() {
+    // Checked before the profile, so it is the key that is named.
     let out = chse()
         .args(["--json", "config", "set", "bogus", "x"])
         .assert()
@@ -285,15 +323,26 @@ fn a_non_iso_date_flag_is_rejected() {
 }
 
 #[test]
-fn scan_without_a_directory_or_configured_inbox_is_a_usage_error() {
+fn scan_without_a_directory_or_profile_is_a_usage_error_naming_both() {
     let out = chse().args(["--json", "import", "scan"]).assert().code(2);
     let stdout = String::from_utf8(out.get_output().stdout.clone()).unwrap();
     let v: Value = serde_json::from_str(&stdout).unwrap();
     assert_eq!(v["error"]["code"], "usage");
+    assert_eq!(v["error"]["reason"], "profile_required");
+    let remedy = v["error"]["remedy"].as_str().unwrap();
+    assert!(remedy.contains("pass a DIR"), "{remedy}");
+    assert!(remedy.contains("--profile <NAME>"), "{remedy}");
+}
+
+#[test]
+fn scan_of_a_profile_with_no_inbox_names_the_setting() {
+    let home = Home::new();
+    home.ok(&["profiles", "add", "home"]);
+    let v = home.fails(&["import", "scan", "--profile", "home"], 2);
     assert!(v["error"]["message"]
         .as_str()
         .unwrap()
-        .contains("config set inbox"));
+        .contains("chse config set inbox <PATH> --profile home"));
 }
 
 #[test]
@@ -494,23 +543,16 @@ fn scan_reports_a_directory_with_no_chase_exports_as_empty_not_an_error() {
 }
 
 #[test]
-fn scan_uses_the_configured_inbox_when_no_directory_is_given() {
-    let path = std::env::temp_dir().join("chse-surface-tests/inbox-config.json");
-    let _ = std::fs::remove_file(&path);
-    chse()
-        .args(["--config", path.to_str().unwrap(), "config", "set", "inbox"])
+fn scan_uses_the_profiles_inbox_when_no_directory_is_given() {
+    let home = Home::new();
+    home.ok(&["profiles", "add", "home"]);
+    home.chse()
+        .args(["config", "set", "inbox"])
         .arg(fixtures_dir())
+        .args(["--profile", "home"])
         .assert()
         .success();
-
-    let v = json_of(chse().args([
-        "--json",
-        "-q",
-        "--config",
-        path.to_str().unwrap(),
-        "import",
-        "scan",
-    ]));
+    let v = home.ok(&["-q", "import", "scan", "--profile", "home"]);
     assert_eq!(v["items"].as_array().unwrap().len(), 6);
 }
 
@@ -520,4 +562,428 @@ fn a_missing_scan_directory_exits_4() {
         .args(["--json", "import", "scan", "/nonexistent/inbox"])
         .assert()
         .code(4);
+}
+
+// ---------------------------------------------------------------------------
+// Profiles: each account's inbox
+// ---------------------------------------------------------------------------
+
+/// A folder of exports of the test's own: two copies of fixtures.
+fn exports(home: &Home, name: &str, files: &[&str]) -> PathBuf {
+    let dir = home.dir.path().join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in files {
+        std::fs::copy(fixture(f), dir.join(f)).unwrap();
+    }
+    dir
+}
+
+fn scanned(v: &Value) -> Vec<String> {
+    v["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["path"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn every_command_that_reads_an_inbox_needs_a_profile_and_lists_them() {
+    let home = Home::new();
+    for args in [
+        &["import", "scan"][..],
+        &["config", "set", "inbox", "/exports"],
+        &["config", "unset", "inbox"],
+    ] {
+        let v = home.fails(args, 2);
+        assert_eq!(v["error"]["reason"], "profile_required", "{args:?}");
+    }
+    home.ok(&["profiles", "add", "home"]);
+    home.ok(&["profiles", "add", "work"]);
+    let v = home.fails(&["import", "scan"], 2);
+    let message = v["error"]["message"].as_str().unwrap();
+    assert!(
+        message.contains("home, work") || message.contains("home") && message.contains("work"),
+        "{message}"
+    );
+    let v = home.fails(&["import", "scan", "--profile", "other"], 2);
+    assert_eq!(v["error"]["reason"], "profile_unknown");
+}
+
+#[test]
+fn a_lone_profile_is_not_picked() {
+    let home = Home::new();
+    home.ok(&["profiles", "add", "home"]);
+    home.chse()
+        .args(["config", "set", "inbox"])
+        .arg(fixtures_dir())
+        .args(["--profile", "home"])
+        .assert()
+        .success();
+    let v = home.fails(&["import", "scan"], 2);
+    assert_eq!(v["error"]["reason"], "profile_required");
+}
+
+/// A command that reads no profile's inbox refuses `--profile`, which would
+/// read as if it chose something.
+#[test]
+fn a_command_that_reads_no_inbox_refuses_a_profile() {
+    let home = Home::new();
+    home.ok(&["profiles", "add", "home"]);
+    let card = fixture("card-modern.csv");
+    let card = card.to_str().unwrap();
+    let dir = fixtures_dir();
+    let dir = dir.to_str().unwrap();
+    for args in [
+        &["info"][..],
+        &["completions", "bash"],
+        &["auth", "status"],
+        &["profiles", "list"],
+        &["config", "path"],
+        &["config", "show"],
+        &["import", "csv", card],
+        &["import", "inspect", card],
+        &["import", "scan", dir],
+    ] {
+        let mut full = args.to_vec();
+        full.extend(["--profile", "home"]);
+        let v = home.fails(&full, 2);
+        assert!(
+            v["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("takes no --profile"),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn adopt_names_0_2s_inbox_where_it_is_and_only_the_adopter_reads_it() {
+    let home = Home::new();
+    let before = exports(&home, "before", &["card-modern.csv", "checking.csv"]);
+    home.before_profiles(&before);
+    // Before adopting, nothing reads it.
+    let v = home.fails(&["import", "scan"], 2);
+    assert!(v["error"]["remedy"]
+        .as_str()
+        .unwrap()
+        .contains("profiles adopt"));
+
+    let v = home.ok(&["profiles", "adopt", "home"]);
+    assert_eq!(v["action"], "adopted");
+    let v = home.ok(&["-q", "import", "scan", "--profile", "home"]);
+    assert_eq!(scanned(&v), ["card-modern.csv", "checking.csv"]);
+    // Where 0.2 reads it, and cli-common's copy is 0.2's file.
+    let config = home.config();
+    assert_eq!(config["inbox"], before.to_str().unwrap());
+    let copy = std::fs::read_to_string(home.config_dir().join("config.json.before-storage-names"))
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&copy).unwrap(),
+        serde_json::json!({ "inbox": before })
+    );
+
+    // A profile added beside it reads nothing of it.
+    home.ok(&["profiles", "add", "work"]);
+    home.fails(&["import", "scan", "--profile", "work"], 2);
+    // A second adopter is refused.
+    home.fails(&["profiles", "adopt", "other"], 2);
+
+    // The adopter's `config set` writes the top-level inbox, where 0.2 reads it.
+    let moved = exports(&home, "moved", &["card-legacy.csv"]);
+    home.chse()
+        .args(["config", "set", "inbox"])
+        .arg(&moved)
+        .args(["--profile", "home"])
+        .assert()
+        .success();
+    assert_eq!(home.config()["inbox"], moved.to_str().unwrap());
+}
+
+#[test]
+fn with_no_inbox_from_before_there_is_nothing_to_adopt() {
+    let home = Home::new();
+    home.fails(&["profiles", "adopt", "home"], 2);
+    assert_eq!(
+        home.ok(&["profiles", "list"])["profiles"],
+        serde_json::json!([])
+    );
+}
+
+#[test]
+fn each_profile_reads_its_own_inbox_and_a_rename_keeps_it() {
+    let home = Home::new();
+    let a = exports(&home, "a", &["card-modern.csv"]);
+    let b = exports(&home, "b", &["checking.csv"]);
+    home.ok(&["profiles", "add", "home"]);
+    home.ok(&["profiles", "add", "work"]);
+    for (profile, dir) in [("home", &a), ("work", &b)] {
+        home.chse()
+            .args(["config", "set", "inbox"])
+            .arg(dir)
+            .args(["--profile", profile])
+            .assert()
+            .success();
+    }
+    let read = |p: &str| scanned(&home.ok(&["-q", "import", "scan", "--profile", p]));
+    assert_eq!(read("home"), ["card-modern.csv"]);
+    assert_eq!(read("work"), ["checking.csv"]);
+    assert!(home.config().get("inbox").is_none());
+
+    home.ok(&["profiles", "rename", "work", "job"]);
+    assert_eq!(read("job"), ["checking.csv"]);
+    home.ok(&["profiles", "add", "work"]);
+    home.fails(&["import", "scan", "--profile", "work"], 2);
+}
+
+/// The coordinator's rule: a removal forgets the setting and never touches the
+/// person's folder or the files in it, for the adopter as for another.
+#[test]
+fn a_removal_forgets_the_inbox_and_leaves_the_folder_and_its_files() {
+    let home = Home::new();
+    let before = exports(&home, "before", &["card-modern.csv", "checking.csv"]);
+    let own = exports(&home, "own", &["card-legacy.csv"]);
+    home.before_profiles(&before);
+    home.ok(&["profiles", "adopt", "home"]);
+    home.ok(&["profiles", "add", "work"]);
+    home.chse()
+        .args(["config", "set", "inbox"])
+        .arg(&own)
+        .args(["--profile", "work"])
+        .assert()
+        .success();
+
+    home.ok(&["profiles", "remove", "work", "--force"]);
+    home.ok(&["profiles", "remove", "home", "--force"]);
+
+    let config = home.config();
+    assert!(config.get("inbox").is_none(), "{config}");
+    assert_eq!(
+        home.ok(&["profiles", "list"])["profiles"],
+        serde_json::json!([])
+    );
+    // The adopter's removal takes cli-common's copy, which named its inbox.
+    assert!(!home
+        .config_dir()
+        .join("config.json.before-storage-names")
+        .exists());
+    for (dir, files) in [
+        (&before, &["card-modern.csv", "checking.csv"][..]),
+        (&own, &["card-legacy.csv"]),
+    ] {
+        for f in files {
+            assert_eq!(
+                std::fs::read(dir.join(f)).unwrap(),
+                std::fs::read(fixture(f)).unwrap(),
+                "{f} is still there, unchanged"
+            );
+        }
+    }
+    // Nothing is left to adopt.
+    home.fails(&["profiles", "adopt", "home"], 2);
+}
+
+/// chse 0.2's `mcp` read the folder from `CHSE_INBOX`. It chose what was read,
+/// so it is refused by name, never ignored.
+#[test]
+fn the_old_inbox_variable_is_refused_not_ignored() {
+    let home = Home::new();
+    home.ok(&["profiles", "add", "home"]);
+    for args in [&["mcp", "--profile", "home"][..], &["mcp"]] {
+        let out = home
+            .chse()
+            .env("CHSE_INBOX", fixtures_dir())
+            .args(args)
+            .write_stdin("")
+            .assert()
+            .code(2);
+        let err = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+        assert!(err.contains("CHSE_INBOX is no longer read"), "{err}");
+        assert!(err.contains("--profile"), "{err}");
+    }
+}
+
+/// Help says where each profile's inbox is kept and that a removal leaves the
+/// folder.
+#[test]
+fn the_help_says_where_each_profiles_inbox_is() {
+    for args in [
+        &["--help"][..],
+        &["profiles", "--help"],
+        &["config", "--help"],
+        &["import", "scan", "--help"],
+        &["mcp", "--help"],
+    ] {
+        let out = chse().args(args).assert().success();
+        let text = String::from_utf8_lossy(&out.get_output().stdout).to_string();
+        assert!(text.contains("profiles.<NAME>.inbox"), "{args:?}: {text}");
+        assert!(text.contains("top-level `inbox`"), "{args:?}");
+        assert!(text.contains("leaves the folder"), "{args:?}");
+    }
+}
+
+#[test]
+fn every_profiles_subcommand_help_renders() {
+    for sub in ["list", "add", "rename", "remove", "adopt", "leftovers"] {
+        chse().args(["profiles", sub, "--help"]).assert().success();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The README's rollback and way back
+// ---------------------------------------------------------------------------
+
+/// The README's block that starts with `# <first>`, as the owner runs it.
+fn readme_block(first: &str) -> String {
+    let readme =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md")).unwrap();
+    let start = readme
+        .find(&format!("```sh\n# {first}\n"))
+        .unwrap_or_else(|| panic!("README has no block `# {first}`"));
+    let body = &readme[start + "```sh\n".len()..];
+    body[..body.find("```").unwrap()].to_string()
+}
+
+/// Runs `block` with nothing but `PATH` and the test's `HOME`, so a command
+/// added to it can never reach the installed binary or the real config.
+/// Whether it succeeded.
+fn run_block(home: &Path, block: &str) -> bool {
+    let out = std::process::Command::new("sh")
+        .args(["-c", block])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", home)
+        .output()
+        .unwrap();
+    if !out.status.success() {
+        eprintln!("block stopped: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    out.status.success()
+}
+
+/// What 0.2.1 did to the config while it was installed.
+#[derive(Clone, Copy, Debug)]
+enum Under02 {
+    Nothing,
+    Rewrote,
+    Deleted,
+}
+
+const SAVED: [&str; 3] = [
+    "config.json",
+    "config.json.profiles",
+    "config.json.from-0.2",
+];
+
+impl Home {
+    fn file(&self, name: &str) -> Option<String> {
+        std::fs::read_to_string(self.config_dir().join(name)).ok()
+    }
+
+    /// Runs the README's block twice; both runs must succeed, and the second
+    /// must change nothing.
+    fn twice(&self, block: &str) {
+        assert!(run_block(self.dir.path(), block));
+        let one: Vec<_> = SAVED.iter().map(|f| self.file(f)).collect();
+        assert!(run_block(self.dir.path(), block), "the second run");
+        let two: Vec<_> = SAVED.iter().map(|f| self.file(f)).collect();
+        assert_eq!(one, two, "the second run changed nothing");
+    }
+}
+
+/// The README's "roll back" and "way back", each run twice, from each starting
+/// state: no config, a 0.2 config, and a 0.3 config with a profile added beside
+/// the adopted one; for the last, with 0.2.1 leaving the config alone,
+/// rewriting it, and the config deleted meanwhile.
+#[test]
+fn the_documented_rollback_and_way_back_are_safe_to_run_twice() {
+    let back = readme_block("roll back");
+    let forward = readme_block("way back");
+
+    // No config at all: both blocks do nothing.
+    let h = Home::new();
+    h.twice(&back);
+    h.twice(&forward);
+    assert!(!h.config_dir().exists());
+
+    // A 0.2 config, no profiles: nothing to save, nothing to put back.
+    let h = Home::new();
+    let before = exports(&h, "before", &["card-modern.csv"]);
+    h.before_profiles(&before);
+    let old = h.file("config.json").unwrap();
+    h.twice(&back);
+    assert_eq!(h.file("config.json.profiles"), None);
+    h.twice(&forward);
+    assert_eq!(h.file("config.json"), Some(old));
+    assert_eq!(h.file("config.json.from-0.2"), None);
+
+    // A 0.3 config, with the adopted profile and one added.
+    for under in [Under02::Nothing, Under02::Rewrote, Under02::Deleted] {
+        let h = Home::new();
+        let before = exports(&h, "before", &["card-modern.csv"]);
+        let own = exports(&h, "own", &["checking.csv"]);
+        h.before_profiles(&before);
+        let old = h.file("config.json").unwrap();
+        h.ok(&["profiles", "adopt", "home"]);
+        h.ok(&["profiles", "add", "work"]);
+        h.chse()
+            .args(["config", "set", "inbox"])
+            .arg(&own)
+            .args(["--profile", "work"])
+            .assert()
+            .success();
+        let upgraded = h.file("config.json").unwrap();
+        // cli-common's copy is 0.2's file, with no profiles.
+        assert_eq!(h.file("config.json.before-storage-names"), Some(old));
+
+        h.twice(&back);
+        assert_eq!(
+            h.file("config.json.profiles").as_deref(),
+            Some(upgraded.as_str())
+        );
+        // 0.2.1 reads the top-level inbox of the file as it is.
+        let v: Value = serde_json::from_str(&upgraded).unwrap();
+        assert_eq!(v["inbox"], before.to_str().unwrap());
+
+        match under {
+            Under02::Nothing => {}
+            // 0.2.1's `config set inbox` writes the file without `profiles`.
+            Under02::Rewrote => std::fs::write(
+                h.config_dir().join("config.json"),
+                serde_json::json!({ "inbox": "/exports/elsewhere" }).to_string(),
+            )
+            .unwrap(),
+            Under02::Deleted => std::fs::remove_file(h.config_dir().join("config.json")).unwrap(),
+        }
+        // A second rollback after 0.2.1 wrote keeps the saved profiles.
+        h.twice(&back);
+        assert_eq!(
+            h.file("config.json.profiles").as_deref(),
+            Some(upgraded.as_str()),
+            "{under:?}"
+        );
+
+        h.twice(&forward);
+        assert_eq!(
+            h.file("config.json").as_deref(),
+            Some(upgraded.as_str()),
+            "{under:?}"
+        );
+        assert_eq!(
+            h.file("config.json.profiles"),
+            None,
+            "{under:?}: no stale copy is left"
+        );
+        let from_02 = h.file("config.json.from-0.2");
+        match under {
+            Under02::Rewrote => assert!(from_02.unwrap().contains("/exports/elsewhere")),
+            _ => assert_eq!(from_02, None, "{under:?}"),
+        }
+        // Both profiles read their own inbox again.
+        for (profile, file) in [("home", "card-modern.csv"), ("work", "checking.csv")] {
+            let v = h.ok(&["-q", "import", "scan", "--profile", profile]);
+            assert_eq!(scanned(&v), [file], "{under:?} {profile}");
+        }
+    }
 }

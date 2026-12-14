@@ -15,7 +15,7 @@ impl Inbox for At {
     fn dir(&self) -> Result<Located, ToolError> {
         Ok(Located {
             dir: self.0.clone(),
-            fix: POINT_AT_A_FOLDER,
+            fix: POINT_AT_A_FOLDER.to_string(),
         })
     }
 }

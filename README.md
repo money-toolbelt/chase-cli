@@ -36,37 +36,143 @@ chse import csv ~/Downloads/Chase_Activity.csv
 # Just the 2025 tax year, as JSON.
 chse import csv activity.csv --since 2025-01-01 --until 2025-12-31 --json
 
-# What Chase exports are sitting in the Drive inbox?
-chse config set inbox ~/Drive/inbox
-chse import scan
-chse import scan --recursive --transactions --json   # merged, newest first
+# One profile per account, each with its own inbox folder.
+chse profiles add home
+chse config set inbox ~/Drive/inbox --profile home
+
+# What Chase exports are sitting in that account's inbox?
+chse import scan --profile home
+chse import scan --profile home --recursive --transactions --json   # merged, newest first
 
 # Why didn't that file parse?
 chse import inspect weird.csv
 ```
+
+## Profiles
+
+A folder of one account's Chase exports is that account's data, so each account is a
+profile with its own `inbox`. Every command that reads an inbox needs
+`--profile <NAME>`: `import scan` without a folder, `config set|unset` and `mcp`. There
+is no default profile, no variable picks one, and a lone profile is never picked: without
+`--profile` such a command exits 2 (reason `profile_required`) and lists the profiles.
+Commands that read a file or folder you name (`import csv`, `import inspect`,
+`import scan <DIR>`) read no profile's inbox and refuse `--profile`, as do `info`,
+`completions`, `self-update`, `auth status`, `config path|show` and `profiles …`.
+
+Where each profile's inbox is kept: a setting in chse's config file (`chse config path`),
+`profiles.<NAME>.inbox`, or, for the profile that adopted the inbox chse 0.2 used, the
+top-level `inbox`, where 0.2 reads it. chse keeps no copy of the exports, and nothing
+under the profile's storage name.
+
+`chse profiles list|add|rename|remove|adopt|leftovers` are cli-common's
+(`profile-list/v1`, `profile-change/v1`). A rename keeps the inbox. **`profiles remove`
+forgets the profile's `inbox` setting and nothing else: the folder and every file in it
+are yours, and chse never deletes, moves or changes them.** `profiles leftovers` always
+lists nothing, since chse keeps nothing outside the config.
+
+## Upgrading from 0.2
+
+chse 0.2 had one `inbox`, at the top of `config.json`. It becomes one profile's with:
+
+```sh
+chse profiles adopt home
+```
+
+The setting stays where it is, at the top of `config.json`, where 0.2 reads it, and
+`chse config set inbox <folder> --profile home` writes it there. No other profile reads
+it, and nothing reads it without `--profile home`. Then pass `--profile home` to
+`import scan`, `config set|unset` and `mcp`, and update every caller (the Claude Code
+plugin, an `mcp add` you made yourself, the Claude Desktop extension's settings).
+`CHSE_INBOX` is no longer read: `chse mcp` refuses to start while it is set (exit 2).
+
+The profiles are in `config.json`, under `profiles`, as in every family CLI. The first
+`profiles` command that writes them keeps the file as it was at
+`~/.config/chse/config.json.before-storage-names` (cli-common's copy): the config as 0.2
+left it, with its `inbox` and no profiles. Removing the adopted profile, or
+`config unset inbox --profile <NAME>` of it, deletes that copy, since it names its
+folder.
+
+`config show` prints the file as it is. Its top-level `inbox` is now only the adopted
+profile's; each profile's own is under `profiles`.
+
+### Rolling back to 0.2.1
+
+0.2.1 needs no file put back: it reads `config.json` as it is, ignoring `profiles`, and
+finds the top-level `inbox` the adopted profile keeps. `config.json.before-storage-names`
+is the config exactly as 0.2 left it, but it is older than `config.json`: an `inbox` set
+since is not in it, and it has no profiles.
+
+What 0.2.1 does not keep is the profiles: its `config set` and `config unset` write
+`config.json` without them. So save them before installing 0.2.1:
+
+```sh
+# roll back
+d=~/.config/chse; if grep -qs '"profiles"' "$d/config.json"; then cp -p "$d/config.json" "$d/config.json.profiles"; fi
+```
+
+It copies only a file that holds profiles, so it is safe to run twice, and after 0.2.1
+rewrote the config it keeps the saved one. With no config, or one without profiles, it
+does nothing. The profiles added under 0.3 are not read by 0.2.1; their folders are
+untouched. An MCP server started with `--profile` (the plugin, an `mcp add`, a launchd
+agent) does not start under 0.2.1: put back `chse mcp` without it, and restart.
+
+### Way back to 0.3
+
+Install 0.3, then:
+
+```sh
+# way back
+d=~/.config/chse
+if [ -e "$d/config.json.profiles" ]; then
+  if grep -qs '"profiles"' "$d/config.json"; then rm "$d/config.json.profiles"
+  else
+    if [ -e "$d/config.json" ]; then cp -p "$d/config.json" "$d/config.json.from-0.2"; fi
+    mv "$d/config.json.profiles" "$d/config.json"
+  fi
+fi
+```
+
+- 0.2.1 did not write the config: it still holds the profiles, and the saved copy, now
+  the older one, is deleted.
+- 0.2.1 rewrote it (`config set|unset inbox`): the saved profiles come back, and 0.2.1's
+  file is kept as `config.json.from-0.2`. The inbox 0.2.1 set is not in the restored
+  file: set it again with `chse config set inbox <folder> --profile <NAME>`.
+- The config was deleted while 0.2.1 was installed: the saved profiles come back.
+- Nothing was saved: the block does nothing. If `chse profiles list` is empty and
+  `config.json` has a top-level `inbox`, `chse profiles adopt <NAME>` takes it again.
+
+The block is safe to run twice. Put `--profile <NAME>` back on the MCP server's command.
+
+### Leaving 0.3 for good
+
+Remove each profile you added under 0.3 (`chse profiles remove <NAME>`), not the adopted
+one, whose removal forgets the top-level `inbox` 0.2.1 reads. None of this touches a
+folder of exports. Then install 0.2.1 and delete `config.json.profiles` and
+`config.json.before-storage-names` in `~/.config/chse`.
 
 ## Commands
 
 | Command | Emits |
 |---|---|
 | `import csv <FILE>` | `transaction-list/v1` |
-| `import scan [DIR]` | `chase-csv-file-list/v1` — Chase-shaped CSVs found by header signature |
+| `import scan [DIR]` | `chase-csv-file-list/v1` — Chase-shaped CSVs found by header signature in DIR, or in the inbox of `--profile <NAME>` |
 | `import scan --transactions` | `transaction-list/v1`, merged across every file found |
 | `import inspect <FILE>` | `chase-csv-file/v1` — variant, counts, date span, per-row errors |
 | `auth status` | `auth-status/v1` — always `required: false` |
-| `config path\|show\|set\|unset` | non-secret settings (`inbox`) |
-| `mcp [--list-tools\|--http --port N\|--new-token]` | read-only tools for Claude ([below](#use-with-claude)) |
+| `config path\|show\|set\|unset` | settings: each profile's `inbox` (`set`/`unset` need `--profile`) |
+| `profiles list\|add\|rename\|remove\|adopt\|leftovers` | `profile-list/v1`, `profile-change/v1` ([above](#profiles)) |
+| `mcp --profile <NAME> [--list-tools\|--http --port N\|--new-token]` | read-only tools for Claude ([below](#use-with-claude)) |
 | `self-update [--check]` | `self-update/v1` |
 | `completions <shell>`, `info` | — |
 
 Global flags: `--json`, `-v/--verbose`, `-q/--quiet`, `--no-color`,
-`--config <PATH>`. List commands take `--limit N`, `--since`, `--until` (ISO
+`--config <PATH>`, `--profile <NAME>`. List commands take `--limit N`, `--since`, `--until` (ISO
 `YYYY-MM-DD`); `--limit` returns the *most recent* N. `--strict` turns skipped
 rows into a hard failure.
 
-Exit codes: `0` ok · `2` usage · `3` `mcp --http` without a bearer token · `4`
-file/directory not found · `5` not a recognized Chase export, or `--strict` with
-unparseable rows.
+Exit codes: `0` ok · `2` usage, also a missing or unknown `--profile`, `--profile` on a command that takes none, or `CHSE_INBOX` set for `mcp` · `3` `mcp --http` without a bearer token · `4`
+file/directory not found · `5` not a recognized Chase export, `--strict` with
+unparseable rows, or the config lock held by another process for over 10 s (retry).
 
 ## Formats handled
 
@@ -87,7 +193,8 @@ always an exact string decimal, never a float. Running balances are not flipped.
 `chse mcp` serves two read-only tools over MCP, so Claude can answer questions about
 the Chase activity you downloaded. There is no hosted service and no connection to
 Chase: the tools run on your computer, in your copy of `chse`, and read the CSV files in
-one folder.
+one folder: the inbox of the profile the server was started with
+(`chse mcp --profile <NAME>`).
 
 | Tool | Answers |
 | --- | --- |
@@ -96,7 +203,7 @@ one folder.
 
 No tool can move money or change anything: there is no Chase account behind them, only
 your files. No tool takes a path. They read the folder you set with `chse config set
-inbox <folder>`, read again on each call, so a new download or a new setting applies at
+inbox <folder> --profile <NAME>` for the server's profile, read again on each call, so a new download or a new setting applies at
 once. It has to be a full path: a relative one would mean whatever folder Claude started
 the server in, so the tools refuse it (the `import` commands still take one). `file` picks
 from the names `chase_exports` gives, and `recursive` reaches that folder's subfolders.
@@ -118,8 +225,11 @@ for more. Descriptions come from Chase and other parties; the server tells Claud
 treat them as data, not instructions.
 
 **Set the folder first.** [Download CSV activity](#getting-the-data-out-of-chase) into a
-folder and run `chse config set inbox <folder>`, with its full path. Until then, the tools
-say so.
+folder and run `chse profiles add <NAME>` (or `chse profiles adopt <NAME>` for 0.2's
+inbox) and `chse config set inbox <folder> --profile <NAME>`, with its full path. Until
+then, the tools say so. The server follows its profile through a rename and refuses once
+it is removed. Started without `--profile`, it lists its tools and every call says to
+name one.
 
 **Claude Code.** Add the `chase-cli` plugin from the
 [piekstra plugin marketplace](https://github.com/piekstra/claude-plugins):
@@ -132,16 +242,20 @@ $ claude plugin install chase-cli@piekstra-plugins
 or register the server yourself:
 
 ```console
-$ claude mcp add chase -- chse mcp
+$ claude mcp add chase -- chse mcp --profile <NAME>
 ```
+
+The plugin's command must name your profile too: until it passes `--profile`, its calls
+answer that a profile is needed.
 
 **Claude Desktop.** Download `chse-<version>.mcpb` from the
 [latest release](https://github.com/money-toolbelt/chase-cli/releases/latest) and open it. It
-asks for the folder, and no account or password. The bundled `chse` touches no keychain.
+asks for the chse profile, and no account or password; set that profile's folder in a
+terminal first. The bundled `chse` touches no keychain.
 
-Any other MCP client that launches a local server can run `chse mcp`. `$CHSE_INBOX` wins
-over the config for these tools, and is how the extension passes its folder; the `import`
-commands do not read it.
+Any other MCP client that launches a local server can run `chse mcp --profile <NAME>`.
+`CHSE_INBOX`, which 0.2's extension set, is no longer read: `chse mcp` refuses to start
+while it is set (exit 2).
 
 **Claude on the web and mobile.** claude.ai reaches tools through a remote connector, and
 your files stay on your computer, so `chse` serves the same tools from your computer to a
@@ -149,7 +263,7 @@ connector you deploy into your own Cloudflare account:
 
 ```console
 $ chse mcp --new-token            # once: a bearer token, saved in the keychain and printed for the Worker
-$ chse mcp --http --port 8738     # serve on 127.0.0.1 only
+$ chse mcp --http --port 8738 --profile <NAME>   # serve on 127.0.0.1 only
 ```
 
 The connector, [cli-common's `connector/`](https://github.com/piekstra/cli-common/tree/main/connector#tools-from-your-computer-home-modules),
@@ -175,7 +289,9 @@ the new release's `.mcpb` too.
 ## Security
 
 No Chase credential and no connection to Chase, so there is no bank login to leak. The
-commands read files you point them at, and the MCP tools read the folder you configured.
+commands read files you point them at, or a profile's inbox, and the MCP tools read the
+inbox of the profile the server was started with. chse never deletes, moves or changes a
+file in an inbox; `profiles remove` forgets only the setting.
 Two paths reach the network: `self-update`, to GitHub, and `mcp --http`, which listens on
 127.0.0.1 for your own connector. `mcp --new-token` stores one keychain item, that
 connector's bearer token. Every fixture in this repo is synthetic and enforced as such by

@@ -6,6 +6,11 @@
 //! this CLI's job is to make the export Chase *does* hand you — CSV activity
 //! downloads — into clean, schema-tagged family DTOs. `docs/api.md` records
 //! the full reasoning, the research behind it, and the realistic future paths.
+//!
+//! **Profiles.** A folder of one account's exports is that account's data, so
+//! each account is a profile with its own `inbox` (cli-common DESIGN.md §2.5).
+//! Every command that reads an inbox needs `--profile <NAME>`: no default, no
+//! variable, and a lone profile is never picked.
 
 mod commands;
 mod config;
@@ -13,34 +18,47 @@ mod dto;
 mod format;
 mod mcp;
 mod parser;
+mod profiles;
 mod scan;
 mod value;
+
+use std::path::PathBuf;
 
 use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
 use pk_cli_auth::{AuthMethod, AuthStatus};
+use pk_cli_config::profile::command::{self as profiles_cmd, ProfilesCommand};
+use pk_cli_config::profile::{Pinned, ProfileFlag, StoredProfile};
 use pk_cli_config::ConfigStore;
 use pk_cli_core::info::{AuthInfo, CliInfo};
 use pk_cli_core::{output, CliError, CommonArgs};
 use pk_cli_selfupdate::{SelfUpdateArgs, Updater};
 
-use commands::import::ImportCmd;
-use config::ConfigCmd;
-use mcp::{ChaseTools, ConfiguredInbox};
+use commands::import::{ImportCmd, ScanArgs};
+use config::{Config, WHERE_IT_IS};
+use mcp::{ChaseTools, ProfileInbox};
+use profiles::{Help, Host};
 
 const BIN: &str = "chse";
 const REPO: &str = "money-toolbelt/chase-cli";
 
+/// The variable chse 0.2's `mcp` read the folder from. It chose what was read,
+/// so it is refused by name, never ignored.
+pub const OLD_INBOX_VARIABLE: &str = "CHSE_INBOX";
+
 /// Chase card and bank activity, from Chase's own CSV exports.
 #[derive(Parser, Debug)]
-#[command(name = BIN, version, about, long_about = None)]
+#[command(name = BIN, version, about, long_about = None, after_help = WHERE_IT_IS)]
 struct Cli {
     #[command(flatten)]
     common: CommonArgs,
 
+    #[command(flatten)]
+    profile: ProfileFlag<Help>,
+
     /// Override the config file location (SPEC v1 §1.1).
     #[arg(long = "config", global = true, value_name = "PATH")]
-    config_path: Option<std::path::PathBuf>,
+    config_path: Option<PathBuf>,
 
     #[command(subcommand)]
     command: Command,
@@ -54,15 +72,22 @@ enum Command {
     /// Credential state. This CLI needs none — see `docs/api.md`.
     #[command(subcommand)]
     Auth(AuthCmd),
-    /// Non-secret settings.
-    #[command(subcommand)]
+    /// Settings: each profile's `inbox`. `set` and `unset` need --profile.
+    #[command(subcommand, after_help = WHERE_IT_IS)]
     Config(ConfigCmd),
-    /// Serve read-only tools over your Chase CSV exports to Claude over MCP.
+    /// The accounts on this machine, one profile each, each with its own inbox
+    /// (profile-list/v1, profile-change/v1). Needs no --profile. `remove`
+    /// forgets the profile's inbox setting and never touches the folder.
+    #[command(subcommand, after_help = WHERE_IT_IS)]
+    Profiles(ProfilesCommand),
+    /// Serve read-only tools over one profile's Chase CSV exports to Claude over MCP.
     ///
-    /// For Claude Code (`claude mcp add chase -- chse mcp`), Claude Desktop and any
-    /// MCP client. With --http, on 127.0.0.1 behind a bearer token, for your own
-    /// Cloudflare Worker (see README). The tools read only the configured `inbox`,
-    /// and no argument can name a path.
+    /// For Claude Code (`claude mcp add chase -- chse mcp --profile <NAME>`), Claude
+    /// Desktop and any MCP client. With --http, on 127.0.0.1 behind a bearer token, for
+    /// your own Cloudflare Worker (see README). The tools read only the inbox of the
+    /// profile given with --profile, and no argument can name a path. Without
+    /// --profile the tools are listed and every call says to name one.
+    #[command(after_help = WHERE_IT_IS)]
     Mcp(pk_cli_mcp::McpArgs),
     /// Update to the latest release from GitHub.
     SelfUpdate(SelfUpdateArgs),
@@ -78,6 +103,20 @@ enum AuthCmd {
     Status,
 }
 
+#[derive(Subcommand, Debug)]
+enum ConfigCmd {
+    /// Print the resolved config file path.
+    Path,
+    /// Show the config file: the profiles, each with its `inbox`, and the
+    /// top-level `inbox` that chse 0.2 used, which only the profile that
+    /// adopted it reads.
+    Show,
+    /// Set the profile's key (`config set inbox <FOLDER> --profile <NAME>`).
+    Set { key: String, value: String },
+    /// Remove the profile's key. The folder is not touched.
+    Unset { key: String },
+}
+
 fn main() {
     let cli = Cli::parse();
     if let Err(e) = run(&cli) {
@@ -85,28 +124,98 @@ fn main() {
     }
 }
 
-fn run(cli: &Cli) -> Result<(), CliError> {
-    // Before the config is read: listing the tools reads no file, and a running
-    // server reads it on each call, so a later `config set` applies and a malformed
-    // file is one tool's error rather than no server.
-    if let Command::Mcp(args) = &cli.command {
-        let inbox = ConfiguredInbox::new(cli.config_path.clone());
-        return pk_cli_mcp::run(args, ChaseTools::new(inbox));
-    }
-    let store = ConfigStore::new(BIN).with_override(cli.config_path.clone());
+fn store(cli: &Cli) -> ConfigStore {
+    config::store(cli.config_path.as_deref())
+}
 
+/// The profile `--profile` names, with the config it was read from: the first
+/// thing every command that reads an inbox does. Without the flag, exit 2
+/// listing the profiles; a lone profile is not picked.
+fn profile(cli: &Cli) -> Result<(Config, StoredProfile), CliError> {
+    let cfg: Config = store(cli).load()?;
+    let name = cli.profile.require(&cfg.profiles, BIN)?;
+    let stored = cfg.profiles.stored(&name)?;
+    Ok((cfg, stored))
+}
+
+/// `CHSE_INBOX` chose the folder `mcp` read before 0.3. It is not read: a
+/// variable that picks what is read is refused, never ignored, so a server
+/// started with it learns why at once (exit 2) instead of reading another
+/// folder.
+fn refuse_old_inbox_variable() -> Result<(), CliError> {
+    match std::env::var_os(OLD_INBOX_VARIABLE) {
+        Some(_) => Err(CliError::Usage(format!(
+            "{OLD_INBOX_VARIABLE} is no longer read: the folder is the inbox of the profile \
+             given with --profile"
+        ))
+        .with_remedy(format!(
+            "unset {OLD_INBOX_VARIABLE}, set the folder with `{BIN} config set inbox <FOLDER> \
+             --profile <NAME>` and start `{BIN} mcp --profile <NAME>`"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// The command a `--profile` given to it would be ignored by, if any.
+fn takes_no_profile(command: &Command) -> Option<&'static str> {
+    match command {
+        Command::Import(ImportCmd::Csv(_)) => Some("import csv"),
+        Command::Import(ImportCmd::Inspect { .. }) => Some("import inspect"),
+        Command::Import(ImportCmd::Scan(ScanArgs { dir: Some(_), .. })) => {
+            Some("import scan <DIR>")
+        }
+        Command::Auth(_) => Some("auth status"),
+        Command::Config(ConfigCmd::Path) => Some("config path"),
+        Command::Config(ConfigCmd::Show) => Some("config show"),
+        Command::Profiles(_) => Some("profiles"),
+        Command::SelfUpdate(_) => Some("self-update"),
+        Command::Completions { .. } => Some("completions"),
+        Command::Info => Some("info"),
+        _ => None,
+    }
+}
+
+fn run(cli: &Cli) -> Result<(), CliError> {
+    // A command that reads no profile's inbox takes no --profile: given there,
+    // it would read as if it chose something.
+    if let (Some(_), Some(command)) = (&cli.profile.profile, takes_no_profile(&cli.command)) {
+        return Err(CliError::Usage(format!(
+            "`{BIN} {command}` reads no profile's inbox, so it takes no --profile"
+        )));
+    }
+    let common = &cli.common;
     match &cli.command {
-        Command::Import(cmd) => commands::import::run(cmd, &store, &cli.common),
+        // The profile is pinned at the start and read again on each call, so a
+        // later `config set` applies and a malformed file is one call's error
+        // rather than no server. Listing the tools reads nothing.
+        Command::Mcp(args) => {
+            refuse_old_inbox_variable()?;
+            let config = store(cli);
+            let pinned = Pinned::at_start(cli.profile.profile.as_deref(), || {
+                Ok(config.load::<Config>()?.profiles)
+            });
+            pk_cli_mcp::run(args, ChaseTools::new(ProfileInbox::new(config, pinned)))
+        }
+        Command::Import(cmd) => {
+            let inbox = || -> Result<(StoredProfile, Option<String>), CliError> {
+                let (cfg, stored) = profile(cli)?;
+                let inbox = cfg.inbox(&stored)?;
+                Ok((stored, inbox))
+            };
+            commands::import::run(cmd, &inbox, common)
+        }
         Command::Auth(AuthCmd::Status) => {
             // `required: false` + `method: none` is the spec's credential-free
-            // shape (SPEC §1.2): drivers read "usable now" without special-
-            // casing this CLI. `authenticated: true` because every command
-            // works — there is nothing to log in to.
-            AuthStatus::new(false, true, AuthMethod::None).emit(cli.common.json);
+            // shape (SPEC §1.2). `authenticated: true` because there is
+            // nothing to log in to; which inbox is read is `--profile`'s.
+            AuthStatus::new(false, true, AuthMethod::None).emit(common.json);
             Ok(())
         }
-        Command::Config(cmd) => config::run(cmd, &store, &cli.common),
-        Command::Mcp(_) => unreachable!("served before the config is read"),
+        Command::Config(cmd) => config_cmd(cli, cmd),
+        Command::Profiles(cmd) => {
+            let config = store(cli);
+            profiles_cmd::run(cmd, &Host { config: &config }, common)
+        }
         Command::SelfUpdate(args) => Updater {
             repo: REPO.into(),
             binary: BIN.into(),
@@ -115,8 +224,8 @@ fn run(cli: &Cli) -> Result<(), CliError> {
         }
         .run_noting(
             args,
-            cli.common.json,
-            cli.common.quiet,
+            common.json,
+            common.quiet,
             &pk_cli_mcp::restart_note(BIN),
         ),
         Command::Completions { shell } => {
@@ -133,10 +242,46 @@ fn run(cli: &Cli) -> Result<(), CliError> {
                     method: "none".into(),
                     login_hint: None,
                 },
-                &["import", "mcp"],
+                &["import", "mcp", "profiles"],
             );
             output::json(&serde_json::to_value(&info).unwrap());
             Ok(())
         }
+    }
+}
+
+fn config_cmd(cli: &Cli, cmd: &ConfigCmd) -> Result<(), CliError> {
+    let store = store(cli);
+    let set = |key: &str, value: Option<&str>| -> Result<(), CliError> {
+        config::check_key(key)?;
+        let (_, stored) = profile(cli)?;
+        store.update(|cfg: &mut Config| {
+            let now = cfg.profiles.holder(&stored)?;
+            cfg.set(&now, &stored, key, value)?;
+            // A setting of a profile taken out of the config goes from the copy
+            // kept of it too; for the adopter the whole copy goes.
+            if value.is_none() {
+                store.forget_in_copy(&stored)?;
+            }
+            Ok(())
+        })
+    };
+    match cmd {
+        ConfigCmd::Path => {
+            println!("{}", store.path()?.display());
+            Ok(())
+        }
+        ConfigCmd::Show => {
+            let cfg: Config = store.load()?;
+            let v = serde_json::to_value(&cfg).unwrap_or_default();
+            if cli.common.json {
+                output::json(&v);
+            } else {
+                output::render(&v);
+            }
+            Ok(())
+        }
+        ConfigCmd::Set { key, value } => set(key, Some(value)),
+        ConfigCmd::Unset { key } => set(key, None),
     }
 }

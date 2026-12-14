@@ -22,10 +22,13 @@ goes to Claude on every path**, as part of your conversation: transactions with 
 dates, amounts, descriptions and categories, and your exports' file names and date spans.
 Exports hold the real activity of your accounts, so choose the folder with that in mind.
 
-No tool takes a path. The tools read the `inbox` in your config, or `$CHSE_INBOX`, which
-the Claude Desktop extension sets from the folder picked in its settings; the config comes
-from `--config` or `~/.config/chse`. A folder that is not a full path is refused, from
-either source, so nothing in a working directory is read. A `file`
+No tool takes a path. The tools read the `inbox` of the profile the server was started
+with (`chse mcp --profile <NAME>`), from the config in `--config` or `~/.config/chse`; no
+variable chooses the folder (0.2's `CHSE_INBOX` is refused, exit 2). The profile is pinned
+by its storage name: a rename is followed, and once it is removed every call is refused,
+even if another profile then takes its name, so the server never reads another account's
+folder. A folder that is not a full path is refused, so nothing in a working directory is
+read. A `file`
 argument is compared with the names found in that folder and never opened, and an argument
 the schema does not name is refused, so what a model passes cannot read another file. A
 symbolic link in that folder is followed, as the `import` commands follow it; what you link
@@ -41,7 +44,7 @@ that cannot be parsed is counted and its contents are not repeated. Shorter iden
 and any other text in your files do reach Claude, and a description can name a person or a
 place. No tool can move money or change anything: nothing here talks to Chase. The server
 reads the config and the files on each call and holds nothing between calls. A Claude
-Desktop extension asks only for the folder and touches no keychain.
+Desktop extension asks only for the chse profile and touches no keychain.
 
 `chse mcp --http --port <PORT>` serves the same tools over HTTP for the user's own
 Cloudflare Worker, which reaches it through the user's own Cloudflare Tunnel (cli-common's
@@ -65,6 +68,25 @@ connector's
 run `launchctl bootout gui/$(id -u)/com.piekstra.chse-mcp-http` and stop the tunnel. To
 remove the token on macOS, run `security delete-generic-password -s piekstra.chse -a
 mcp-http-token`.
+
+## What chse keeps, and what it never touches
+
+chse keeps no copy of your exports. The files it keeps are in `~/.config/chse/`:
+
+- `config.json`: the profiles, by name and storage name, and each profile's `inbox`, the
+  path of a folder of one account's exports (`profiles.<NAME>.inbox`, or, for the profile
+  that adopted 0.2's inbox, the top-level `inbox`). A folder's path can name a person or an
+  account; the file is `0600`.
+- `config.json.before-storage-names`: cli-common's copy of the config as 0.2 left it, made
+  by the first `profiles add`, `adopt` or `rename`, holding 0.2's `inbox`. Removing the
+  adopted profile, or `config unset inbox` of it, deletes it.
+- `config.json.lock`: an empty lock file.
+- `config.json.profiles` and `config.json.from-0.2`, only if you ran the README's rollback
+  steps: copies of the config.
+
+**A folder of exports is yours.** No command deletes, moves or changes a file in an inbox.
+`profiles remove` forgets the profile's `inbox` setting (for the adopted profile, the
+top-level one) and nothing else; the folder and every file in it stay where they are.
 
 ## Handling your own data
 

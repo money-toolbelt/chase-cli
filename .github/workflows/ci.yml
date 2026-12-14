@@ -39,16 +39,12 @@ jobs:
         run: cargo clippy --all-targets --locked -- -D warnings
       - name: test
         run: cargo test --all --locked
+      # The Makefile's smoke, so a green `make verify` predicts a green run: a
+      # scratch home, the exit-2 checks without --profile, CHSE_INBOX refused.
       - name: "smoke (offline: no network, no credential, synthetic fixtures)"
         run: |
           cargo build --release --locked
-          ./target/release/chse --version
-          ./target/release/chse --help > /dev/null
-          ./target/release/chse info > /dev/null
-          ./target/release/chse auth status > /dev/null
-          ./target/release/chse mcp --list-tools > /dev/null
-          ./target/release/chse --json -q import csv tests/fixtures/card-modern.csv > /dev/null
-          ./target/release/chse --json -q import scan tests/fixtures > /dev/null
+          make smoke
 
   audit:
     name: cargo audit

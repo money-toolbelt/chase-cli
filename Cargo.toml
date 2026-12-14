@@ -1,6 +1,6 @@
 [package]
 name = "chase-cli"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2021"
 # pk-cli-auth (cli-common v0.57.0) needs 1.89.
 rust-version = "1.89"
@@ -32,6 +32,7 @@ schemars = "1"
 [dev-dependencies]
 assert_cmd = "2"
 predicates = "3"
+tempfile = "3"
 # Also a runtime dependency; the fixture-policy test needs it to read the
 # Description column out of the fixtures themselves.
 csv = "1"
